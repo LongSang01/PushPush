@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PushPush</string>
+    <string name="service_channel_name">后台推送通道</string>
+    <string name="service_running">PushPush</string>
+    <string name="a11y_service_desc">用于在后台保持消息推送连接稳定，不读取屏幕内容，也不模拟点击操作。</string>
+</resources>

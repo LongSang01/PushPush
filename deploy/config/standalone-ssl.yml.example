@@ -1,0 +1,15 @@
+# 独立 SSL 模式：不经 Nginx，Go 进程直接监听 HTTPS/WSS，证书路径自定义
+# 证书可放在 /opt/pushpush/ 下（systemd 沙箱允许读取，只需可读不可写）。
+# 私钥权限：chown root:pushpush /opt/pushpush/privkey.pem && chmod 0640 /opt/pushpush/privkey.pem
+# 配置文件同理：chown root:pushpush /opt/pushpush/config.yml && chmod 0640 /opt/pushpush/config.yml
+
+listen: "0.0.0.0:443"
+tls_cert: "/opt/pushpush/fullchain.pem"
+tls_key: "/opt/pushpush/privkey.pem"
+data_dir: "/opt/pushpush/data"
+
+# 可选：子路径挂载前缀（例如 "/push"）
+# base_path: "/push"
+
+# 提示：非 root 用户直接监听 443 时，取消 pushpush.service 中 AmbientCapabilities=CAP_NET_BIND_SERVICE 的注释，
+# 或把 listen 改为 "0.0.0.0:8443" 等非特权端口。

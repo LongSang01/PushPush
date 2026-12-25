@@ -1,0 +1,11 @@
+# 默认模式：部署在 Nginx 后面（Nginx 终结公网 HTTPS，Go 进程只监听本机回环）
+# 推荐放到 /opt/pushpush/config.yml（程序会自动创建 data 目录）。
+
+listen: "127.0.0.1:8080"
+data_dir: "/opt/pushpush/data"
+
+# 可选：子路径挂载前缀（部署在 https://域名/push/ 下时填写 "/push"，配合 deploy/nginx/subpath.conf.example）
+# base_path: "/push"
+
+# 可选：默认可信代理为 127.0.0.1 / ::1。只有 Nginx 在另一台机器上时才需要改为那台机器的 IP/CIDR：
+# trusted_proxies: ["127.0.0.1", "::1"]

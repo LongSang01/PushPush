@@ -1,0 +1,42 @@
+[Unit]
+Description=PushPush Notification Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pushpush
+Group=pushpush
+WorkingDirectory=/opt/pushpush
+ExecStart=/opt/pushpush/push-server -config /opt/pushpush/config.yml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+# 低内存参数与 cgroup 护栏
+Environment=GOMEMLIMIT=64MiB
+Environment=GOGC=50
+Environment=GODEBUG=madvdontneed=1
+MemoryHigh=96M
+MemoryMax=256M
+
+# 安全加固：二进制、配置与证书由 root 拥有（仅可读），仅放开数据目录写入
+# 注意：/opt/pushpush/data 需预先存在并 chown -R pushpush:pushpush；若自定义 data_dir 需同步改 ReadWritePaths
+# 独立 SSL 证书文件（root:pushpush 0640）同样只需可读，无需放入可写目录
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/pushpush/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+# 若使用独立 SSL 直连模式让非 root 监听 443，取消下一行注释：
+# AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

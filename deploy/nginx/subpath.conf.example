@@ -1,0 +1,68 @@
+# 子路径部署示例：https://push.example.com/push/
+# 配套：deploy/config/nginx.yml.example 中取消注释 base_path: "/push"
+# map 块与主 Nginx 全局 http {} 上下文共用（若主配置已含 map 块，本示例无需重复添加）：
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name push.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/fullchain.pem;
+    ssl_certificate_key /etc/nginx/ssl/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    client_max_body_size 16k;
+
+    # 访问 /push 自动跳转到管理后台（精确匹配，需放在 location /push/ 之外）
+    location = /push {
+        return 302 /push/admin/;
+    }
+
+    # 子路径 WSS 长连接（单独关闭访问日志）
+    location = /push/v1/ws {
+        # 写法 A（推荐）：proxy_pass 不带尾 /，保留 /push 前缀交给 Go（Go 配置了 base_path 会自动剥离）
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix /push;
+
+        proxy_read_timeout 65m;
+        proxy_send_timeout 30s;
+        proxy_buffering off;
+        access_log off;
+    }
+
+    # 子路径下的管理后台、API 与健康检查
+    location /push/ {
+        proxy_pass http://127.0.0.1:8080;
+        # 写法 B（剥离前缀）：改用带尾 / 的 proxy_pass http://127.0.0.1:8080/; 同样支持，
+        # 此时必须保留下面的 proxy_set_header X-Forwarded-Prefix /push; 请求头（后端据此保留 /admin 跳转前缀并生成外部地址）。
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Prefix /push;
+
+        proxy_read_timeout 65m;
+        proxy_send_timeout 30s;
+        proxy_buffering off;
+    }
+
+    # 根路径不暴露推送服务：如需提供普通站点可在此配置根站点，否则直接返回 404
+    location / {
+        return 404;
+    }
+}
