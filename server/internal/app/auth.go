@@ -281,13 +281,13 @@ func (a *authManager) allowKey(k *APIKeyRecord) bool {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.rate != rate || b.max != float64(burst) {
-		b.rate = rate
+	if b.rate != float64(rate) || b.max != float64(burst) {
+		b.rate = float64(rate)
 		b.max = float64(burst)
 		b.tokens = float64(burst)
 		b.lastTime = now
 	}
-	b.tokens += now.Sub(b.lastTime).Seconds() * rate
+	b.tokens += now.Sub(b.lastTime).Seconds() * float64(rate)
 	if b.tokens > b.max {
 		b.tokens = b.max
 	}

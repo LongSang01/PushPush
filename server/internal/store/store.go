@@ -55,7 +55,7 @@ func (s *Store) initSchema() error {
 			secret_hash TEXT NOT NULL,
 			label TEXT NOT NULL,
 			enabled INTEGER NOT NULL DEFAULT 1,
-			rate_limit REAL NOT NULL DEFAULT 0,
+			rate_limit INTEGER NOT NULL DEFAULT 0,
 			burst INTEGER NOT NULL DEFAULT 0,
 			daily_limit INTEGER NOT NULL DEFAULT 0,
 			ip_allowlist TEXT NOT NULL DEFAULT '',
@@ -196,16 +196,16 @@ func (s *Store) migrateSchema() error {
 
 // AppSettings 是网页里可修改的业务配置，全部存 SQLite，热生效。
 type AppSettings struct {
-	RetentionDays      int     `json:"retention_days"`
-	RatePerSec         float64 `json:"rate_per_sec"`
-	Burst              int     `json:"burst"`
-	DailyLimit         int     `json:"daily_limit"`
-	PopupPerMin        int     `json:"popup_per_min"`
-	PingIntervalSec    int     `json:"ping_interval_sec"`
-	PublicURL          string  `json:"public_url"`
-	SessionIdleMinutes int     `json:"session_idle_minutes"`
-	SessionMaxHours    int     `json:"session_max_hours"`
-	HSTSEnabled        bool    `json:"hsts_enabled"`
+	RetentionDays      int    `json:"retention_days"`
+	RatePerSec         int    `json:"rate_per_sec"`
+	Burst              int    `json:"burst"`
+	DailyLimit         int    `json:"daily_limit"`
+	PopupPerMin        int    `json:"popup_per_min"`
+	PingIntervalSec    int    `json:"ping_interval_sec"`
+	PublicURL          string `json:"public_url"`
+	SessionIdleMinutes int    `json:"session_idle_minutes"`
+	SessionMaxHours    int    `json:"session_max_hours"`
+	HSTSEnabled        bool   `json:"hsts_enabled"`
 }
 
 func DefaultSettings() AppSettings {
@@ -271,7 +271,7 @@ func (s *Store) LoadSettings() AppSettings {
 		cfg.RetentionDays, _ = strconv.Atoi(v)
 	}
 	if v, ok := kv["rate_per_sec"]; ok {
-		cfg.RatePerSec, _ = strconv.ParseFloat(v, 64)
+		cfg.RatePerSec, _ = strconv.Atoi(v)
 	}
 	if v, ok := kv["burst"]; ok {
 		cfg.Burst, _ = strconv.Atoi(v)
@@ -305,7 +305,7 @@ func (s *Store) SaveSettings(cfg AppSettings) error {
 	cfg.Normalize()
 	kv := map[string]string{
 		"retention_days":       strconv.Itoa(cfg.RetentionDays),
-		"rate_per_sec":         strconv.FormatFloat(cfg.RatePerSec, 'f', -1, 64),
+		"rate_per_sec":         strconv.Itoa(cfg.RatePerSec),
 		"burst":                strconv.Itoa(cfg.Burst),
 		"daily_limit":          strconv.Itoa(cfg.DailyLimit),
 		"popup_per_min":        strconv.Itoa(cfg.PopupPerMin),

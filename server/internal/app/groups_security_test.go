@@ -408,3 +408,46 @@ func TestTOTPPasswordGateAndReplayProtection(t *testing.T) {
 		t.Fatalf("并发重放同一 TOTP 码应恰好 1 次成功，实际 %d", okCount)
 	}
 }
+
+func TestRateParamsIntegerOnly(t *testing.T) {
+	srv, _ := newFixTestServer(t)
+	ts := httptest.NewServer(srv.routes())
+	defer ts.Close()
+	admin, _ := newGroupAdminClient(t, srv, ts)
+	gid := defaultGroupFromList(t, admin, "")
+
+	// 全局默认速率：小数拒绝，整数接受并持久化
+	settings := admin.mustOK("GET", "/admin/api/settings", nil, http.StatusOK)["settings"].(map[string]any)
+	settings["rate_per_sec"] = 2.5
+	admin.mustOK("POST", "/admin/api/settings/save", settings, http.StatusBadRequest)
+	settings["rate_per_sec"] = 8
+	admin.mustOK("POST", "/admin/api/settings/save", settings, http.StatusOK)
+	if got := srv.getSettings().RatePerSec; got != 8 {
+		t.Fatalf("RatePerSec 应为 8，实际 %d", got)
+	}
+
+	// Key 速率：创建与更新均拒绝小数，接受整数
+	admin.mustOK("POST", "/admin/api/keys", map[string]any{
+		"label": "frac-key", "rate_limit": 1.5, "group_ids": []int64{gid},
+	}, http.StatusBadRequest)
+	kResp := admin.mustOK("POST", "/admin/api/keys", map[string]any{
+		"label": "int-key", "rate_limit": 7, "group_ids": []int64{gid},
+	}, http.StatusCreated)
+	kid := int64(kResp["key"].(map[string]any)["id"].(float64))
+	admin.mustOK("POST", fmt.Sprintf("/admin/api/keys/%d/update", kid), map[string]any{
+		"label": "int-key", "rate_limit": 7.5, "group_ids": []int64{gid},
+	}, http.StatusBadRequest)
+	admin.mustOK("POST", fmt.Sprintf("/admin/api/keys/%d/update", kid), map[string]any{
+		"label": "int-key", "rate_limit": 3, "group_ids": []int64{gid},
+	}, http.StatusOK)
+	for _, it := range admin.mustOK("GET", "/admin/api/keys", nil, http.StatusOK)["items"].([]any) {
+		m := it.(map[string]any)
+		if int64(m["id"].(float64)) == kid {
+			if m["rate_limit"].(float64) != 3 {
+				t.Fatalf("rate_limit 应为整数 3，实际 %v", m["rate_limit"])
+			}
+			return
+		}
+	}
+	t.Fatal("未在列表中找到刚创建的 Key")
+}

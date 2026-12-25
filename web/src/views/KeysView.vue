@@ -15,11 +15,11 @@
       <form @submit.prevent="createKey">
         <div class="grid cols-3">
           <label class="field"><span>用途标签（如 CI 部署、NAS 告警）</span><input v-model.trim="createForm.label" required maxlength="64" placeholder="例如：Jenkins 构建通知" /></label>
-          <label class="field"><span>速率限制（条/秒，0 用全局默认）</span><input v-model.number="createForm.rate_limit" type="number" step="0.5" min="0" max="1000" required /></label>
-          <label class="field"><span>突发容量（0 用全局默认，0~10000）</span><input v-model.number="createForm.burst" type="number" min="0" max="10000" required /></label>
+          <label class="field"><span>速率限制（条/秒，0 用全局默认）</span><input v-model.number="createForm.rate_limit" type="number" step="1" min="0" max="1000" required /></label>
+          <label class="field"><span>突发容量（0 用全局默认，0~10000）</span><input v-model.number="createForm.burst" type="number" step="1" min="0" max="10000" required /></label>
         </div>
         <div class="grid cols-2">
-          <label class="field"><span>每日发送上限（0 不限，最大 10000000）</span><input v-model.number="createForm.daily_limit" type="number" min="0" max="10000000" required /></label>
+          <label class="field"><span>每日发送上限（0 不限，最大 10000000）</span><input v-model.number="createForm.daily_limit" type="number" step="1" min="0" max="10000000" required /></label>
           <label class="field"><span>来源 IP 白名单（逗号分隔 IP 或 CIDR，留空不限）</span><input v-model.trim="createForm.ip_allowlist" maxlength="512" placeholder="逗号分隔 IP 或 CIDR，留空不限" /></label>
         </div>
         <div class="field mb12">
@@ -139,11 +139,11 @@
         <form @submit.prevent="saveEdit">
           <label class="field"><span>标签</span><input v-model.trim="edit.label" required maxlength="64" /></label>
           <div class="grid cols-2">
-            <label class="field"><span>速率限制（条/秒）</span><input v-model.number="edit.rate_limit" type="number" step="0.5" min="0" max="1000" required /></label>
-            <label class="field"><span>突发容量（0~10000）</span><input v-model.number="edit.burst" type="number" min="0" max="10000" required /></label>
+            <label class="field"><span>速率限制（条/秒，0~1000）</span><input v-model.number="edit.rate_limit" type="number" step="1" min="0" max="1000" required /></label>
+            <label class="field"><span>突发容量（0~10000）</span><input v-model.number="edit.burst" type="number" step="1" min="0" max="10000" required /></label>
           </div>
           <div class="grid cols-2">
-            <label class="field"><span>每日上限（0 不限）</span><input v-model.number="edit.daily_limit" type="number" min="0" max="10000000" required /></label>
+            <label class="field"><span>每日上限（0 不限）</span><input v-model.number="edit.daily_limit" type="number" step="1" min="0" max="10000000" required /></label>
             <label class="field"><span>是否启用</span>
               <select v-model="edit.enabled"><option :value="true">启用</option><option :value="false">禁用</option></select>
             </label>

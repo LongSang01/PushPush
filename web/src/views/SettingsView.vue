@@ -5,18 +5,18 @@
       <h3>运行参数（保存在数据库，立即热生效，无需重启服务）</h3>
       <form @submit.prevent="saveSettings">
         <div class="grid cols-3">
-          <label class="field"><span>消息与统计保留天数（1~365）</span><input v-model.number="cfg.retention_days" type="number" min="1" max="365" required /></label>
-          <label class="field"><span>客户端心跳间隔（秒，30~3600）</span><input v-model.number="cfg.ping_interval_sec" type="number" min="30" max="3600" required /></label>
-          <label class="field"><span>单设备每分钟最大弹窗数（1~1000）</span><input v-model.number="cfg.popup_per_min" type="number" min="1" max="1000" required /></label>
+          <label class="field"><span>消息与统计保留天数（1~365）</span><input v-model.number="cfg.retention_days" type="number" step="1" min="1" max="365" required /></label>
+          <label class="field"><span>客户端心跳间隔（秒，30~3600）</span><input v-model.number="cfg.ping_interval_sec" type="number" step="1" min="30" max="3600" required /></label>
+          <label class="field"><span>单设备每分钟最大弹窗数（1~1000）</span><input v-model.number="cfg.popup_per_min" type="number" step="1" min="1" max="1000" required /></label>
         </div>
         <div class="grid cols-3">
-          <label class="field"><span>默认发送速率（条/秒/Key）</span><input v-model.number="cfg.rate_per_sec" type="number" step="0.5" min="0.1" max="10000" required /></label>
-          <label class="field"><span>默认突发容量（1~10000）</span><input v-model.number="cfg.burst" type="number" min="1" max="10000" required /></label>
-          <label class="field"><span>全局每日发送上限（0 不限）</span><input v-model.number="cfg.daily_limit" type="number" min="0" max="10000000" required /></label>
+          <label class="field"><span>默认发送速率（条/秒/Key，1~10000）</span><input v-model.number="cfg.rate_per_sec" type="number" step="1" min="1" max="10000" required /></label>
+          <label class="field"><span>默认突发容量（1~10000）</span><input v-model.number="cfg.burst" type="number" step="1" min="1" max="10000" required /></label>
+          <label class="field"><span>全局每日发送上限（0 不限）</span><input v-model.number="cfg.daily_limit" type="number" step="1" min="0" max="10000000" required /></label>
         </div>
         <div class="grid cols-3">
-          <label class="field"><span>管理会话闲置超时（分钟）</span><input v-model.number="cfg.session_idle_minutes" type="number" min="5" max="1440" required /></label>
-          <label class="field"><span>管理会话最长时长（小时）</span><input v-model.number="cfg.session_max_hours" type="number" min="1" max="168" required /></label>
+          <label class="field"><span>管理会话闲置超时（分钟）</span><input v-model.number="cfg.session_idle_minutes" type="number" step="1" min="5" max="1440" required /></label>
+          <label class="field"><span>管理会话最长时长（小时）</span><input v-model.number="cfg.session_max_hours" type="number" step="1" min="1" max="168" required /></label>
           <label class="field"><span>启用 HSTS（HTTPS 下生效）</span>
             <select v-model="cfg.hsts_enabled"><option :value="true">开启（推荐）</option><option :value="false">关闭</option></select>
           </label>

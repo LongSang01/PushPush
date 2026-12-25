@@ -566,7 +566,7 @@ func (s *Server) handleUpdateKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Label       string  `json:"label"`
 		Enabled     bool    `json:"enabled"`
-		RateLimit   float64 `json:"rate_limit"`
+		RateLimit   int     `json:"rate_limit"`
 		Burst       int     `json:"burst"`
 		DailyLimit  int     `json:"daily_limit"`
 		IPAllowlist string  `json:"ip_allowlist"`
