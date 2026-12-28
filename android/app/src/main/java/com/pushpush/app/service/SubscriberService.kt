@@ -481,7 +481,7 @@ class SubscriberService : Service() {
                     store.setPopupPerMin(obj.optInt("popup_per_min", 30))
                     // 新配对设备以服务端当前 latest_seq 为起点，只收新消息、不给历史消息补报到达
                     if (!store.isCursorInitialized()) store.setLastSeq(latest)
-                    triggerSyncAndFlush()
+                    triggerSyncAndFlush(latest)
                     if (pingSec in 30..3600 && pingSec != store.getPingIntervalSec()) {
                         store.setPingIntervalSec(pingSec)
                         // 心跳参数变化需要重建带新 pingInterval 的 WS 客户端
@@ -605,8 +605,12 @@ class SubscriberService : Service() {
         }
     }
 
-    /** 连接成功后补齐断线期间遗漏的消息，并分批 HTTP 确认暂存与补拉统计（服务端幂等合并，重发安全）。 */
-    private fun triggerSyncAndFlush() {
+    /**
+     * 连接成功后补齐断线期间遗漏的消息，并分批 HTTP 确认暂存与补拉统计（服务端幂等合并，重发安全）。
+     * knownLatestSeq >= 0 时（来自 WS hello 的 latest_seq）若本地游标已追平则跳过空 HTTP 拉取，减少射频唤醒；
+     * 本地暂存 ACK 上报不受跳过影响照常执行。
+     */
+    private fun triggerSyncAndFlush(knownLatestSeq: Long = -1L) {
         if (authInvalid || !syncing.compareAndSet(false, true)) return
         try {
             ioExecutor.execute {
@@ -630,12 +634,14 @@ class SubscriberService : Service() {
                         if (rows.size < 1000) break
                     }
 
-                    // 2. 分页拉取本地游标之后的消息
+                    // 2. 分页拉取本地游标之后的消息（游标已追平服务端 hello 已知 latest_seq 时直接跳过，省一次空 HTTP）
                     var pages = 0
                     var authFailed = false
                     var insertedNew = 0
+                    var latestBound = knownLatestSeq
                     while (pages < 15 && !authInvalid) {
                         val cur = store.getLastSeq()
+                        if (latestBound >= 0L && cur >= latestBound) break
                         val res = try {
                             api.sync(server, token, cur, 200)
                         } catch (e: ApiException) {
@@ -651,6 +657,7 @@ class SubscriberService : Service() {
                             break
                         }
                         pages++
+                        latestBound = maxOf(latestBound, res.latestSeq)
                         for (rm in res.messages) {
                             val isNew = db.insertMessageIfAbsent(rm)
                             store.setLastSeq(rm.seq)
