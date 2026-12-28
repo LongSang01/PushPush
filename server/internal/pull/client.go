@@ -186,6 +186,9 @@ func (c *ssrfClient) fetch(ctx context.Context, t *Template, params map[string]s
 	httpClient := &http.Client{
 		Transport: c.transport,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if t.Request.NoRedirect {
+				return http.ErrUseLastResponse
+			}
 			if len(via) >= 3 {
 				return errors.New("重定向次数超过 3 次上限")
 			}

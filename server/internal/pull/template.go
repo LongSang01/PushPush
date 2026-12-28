@@ -23,6 +23,7 @@ type RequestSpec struct {
 	Body           BodySpec          `yaml:"body"`
 	TimeoutSeconds int               `yaml:"timeout_seconds"`
 	AllowHTTP      bool              `yaml:"allow_http"`
+	NoRedirect     bool              `yaml:"no_redirect"`
 }
 
 // BodySpec 支持直接写 YAML 字符串（原样作为请求体），或写 YAML 字典/数组（自动序列化为 JSON 对象/数组）。

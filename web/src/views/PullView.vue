@@ -416,6 +416,7 @@
                 <tr><td class="mono">request.body</td><td>string 或 map/list · 可选</td><td>空</td><td><strong>仅 POST / PUT / PATCH 发送</strong>（GET/HEAD 自动忽略）。① 直接写 YAML 字典/数组：自动序列化为 JSON 字符串；② 写字符串 / |- 多行块：原样作为请求体（JSON 原文或 a=1&amp;b=2 表单串）。内部支持 params/auth_token 变量</td></tr>
                 <tr><td class="mono">request.timeout_seconds</td><td>int · 可选</td><td class="mono">10</td><td>单次请求超时秒数（含读响应体），整数范围 <strong>1~30</strong> 秒</td></tr>
                 <tr><td class="mono">request.allow_http</td><td>bool · 可选</td><td class="mono">false</td><td>设为 true 时允许 http:// 明文请求（方便调试普通 HTTP 接口）；<strong>仍受 config.yml 的 IP 黑名单约束</strong></td></tr>
+                <tr><td class="mono">request.no_redirect</td><td>bool · 可选</td><td class="mono">false</td><td>设为 true 时不跟随 3xx 跳转，直接返回原响应（默认上限 3 次跳转）；配合 <code>match.status: [302]</code> 和 <code>header: Location</code> 可直接读取重定向地址，用于请求 GitHub releases/latest 不占 API 配额</td></tr>
               </tbody>
             </table>
           </div>
