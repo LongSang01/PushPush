@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material3 暗色角色色板：OLED 纯黑基面（#000000）+ 微抬升极暗容器 -->
+    <color name="primary">#A8C7FA</color>
+    <color name="on_primary">#0B1D3A</color>
+    <color name="primary_container">#1C345E</color>
+    <color name="on_primary_container">#D8E3FF</color>
+    <color name="secondary_container">#242E3E</color>
+    <color name="on_secondary_container">#DFE7F7</color>
+    <color name="bg_page">#000000</color>
+    <color name="surface">#111216</color>
+    <color name="surface_muted">#14161C</color>
+    <color name="surface_container_high">#16181F</color>
+    <color name="btn_secondary_bg">#161920</color>
+    <color name="border">#1F222B</color>
+    <color name="divider">#1B1D24</color>
+    <color name="outline">#4A5060</color>
+    <color name="outline_variant">#23262F</color>
+    <color name="error_red">#F2B8B5</color>
+    <color name="text_primary">#E3E3E8</color>
+    <color name="text_secondary">#C2C6D2</color>
+    <color name="text_body">#D0D3DC</color>
+    <color name="on_primary_btn">#0B1D3A</color>
+
+    <color name="prio_low_text">#B0B6C2</color>
+    <color name="prio_low_bg">#1B1E26</color>
+    <color name="prio_low_border">#1B1E26</color>
+    <color name="prio_lower_text">#5BC0EB</color>
+    <color name="prio_lower_bg">#11212E</color>
+    <color name="prio_lower_border">#11212E</color>
+    <color name="prio_normal_text">#A8C7FA</color>
+    <color name="prio_normal_bg">#142238</color>
+    <color name="prio_normal_border">#142238</color>
+    <color name="prio_high_text">#FFB68E</color>
+    <color name="prio_high_bg">#2C1B12</color>
+    <color name="prio_high_border">#2C1B12</color>
+    <color name="prio_urgent_text">#FFB4AB</color>
+    <color name="prio_urgent_bg">#31181B</color>
+    <color name="prio_urgent_border">#31181B</color>
+</resources>

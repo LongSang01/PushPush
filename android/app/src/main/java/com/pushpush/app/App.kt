@@ -12,6 +12,7 @@ import com.pushpush.app.service.SubscriberService
 
 class App : Application() {
     override fun onCreate() {
+        ThemeHelper.applySaved(this)
         super.onCreate()
         createChannels()
         if (TokenStore(this).isBound()) {

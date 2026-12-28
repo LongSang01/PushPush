@@ -42,7 +42,7 @@ class MessageAdapter(private val onClick: (LocalMessage) -> Unit) :
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val m = items[position]
-        val st = PriorityStyle.of(m.priority)
+        val st = PriorityStyle.of(holder.itemView.context, m.priority)
         val dp = holder.itemView.resources.displayMetrics.density
 
         holder.itemView.background = st.cardBackground(holder.itemView.context)

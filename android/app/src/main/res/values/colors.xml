@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material3 浅色角色色板（品牌蓝种子） -->
+    <color name="primary">#2563EB</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#D8E3FF</color>
+    <color name="on_primary_container">#0B1D45</color>
+    <color name="secondary_container">#E5EBF8</color>
+    <color name="on_secondary_container">#1A2538</color>
+    <color name="bg_page">#F5F7FB</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_muted">#F3F5FA</color>
+    <color name="surface_container_high">#EDF1F8</color>
+    <color name="btn_secondary_bg">#EEF2FA</color>
+    <color name="border">#E2E8F0</color>
+    <color name="divider">#E8EDF5</color>
+    <color name="outline">#C3CBD9</color>
+    <color name="outline_variant">#E2E8F0</color>
+    <color name="error_red">#D93025</color>
+    <color name="text_primary">#1A1C22</color>
+    <color name="text_secondary">#434955</color>
+    <color name="text_body">#2E323A</color>
+    <color name="on_primary_btn">#FFFFFF</color>
+
+    <color name="prio_low_text">#64748B</color>
+    <color name="prio_low_bg">#F1F5F9</color>
+    <color name="prio_low_border">#E2E8F0</color>
+    <color name="prio_lower_text">#0284C7</color>
+    <color name="prio_lower_bg">#E0F2FE</color>
+    <color name="prio_lower_border">#BAE6FD</color>
+    <color name="prio_normal_text">#2563EB</color>
+    <color name="prio_normal_bg">#DBEAFE</color>
+    <color name="prio_normal_border">#BFDBFE</color>
+    <color name="prio_high_text">#EA580C</color>
+    <color name="prio_high_bg">#FFEDD5</color>
+    <color name="prio_high_border">#FED7AA</color>
+    <color name="prio_urgent_text">#DC2626</color>
+    <color name="prio_urgent_bg">#FEE2E2</color>
+    <color name="prio_urgent_border">#FCA5A5</color>
+</resources>

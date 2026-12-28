@@ -1,8 +1,9 @@
 package com.pushpush.app.ui
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import androidx.core.content.ContextCompat
+import com.pushpush.app.R
 
 data class PriorityStyle(
     val label: String,
@@ -20,35 +21,21 @@ data class PriorityStyle(
         val dp = context.resources.displayMetrics.density
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 12f * dp
-            setColor(Color.WHITE)
-            setStroke((1f * dp).toInt().coerceAtLeast(1), border)
+            cornerRadius = 16f * dp
+            setColor(ContextCompat.getColor(context, R.color.surface))
         }
     }
 
     companion object {
-        private val LOW = PriorityStyle(
-            "低优先级", Color.parseColor("#64748B"), Color.parseColor("#F1F5F9"), Color.parseColor("#E2E8F0")
-        )
-        private val LOWER = PriorityStyle(
-            "较低", Color.parseColor("#0284C7"), Color.parseColor("#E0F2FE"), Color.parseColor("#BAE6FD")
-        )
-        private val NORMAL = PriorityStyle(
-            "普通", Color.parseColor("#2563EB"), Color.parseColor("#DBEAFE"), Color.parseColor("#BFDBFE")
-        )
-        private val HIGH = PriorityStyle(
-            "高优先级", Color.parseColor("#EA580C"), Color.parseColor("#FFEDD5"), Color.parseColor("#FED7AA")
-        )
-        private val URGENT = PriorityStyle(
-            "紧急", Color.parseColor("#DC2626"), Color.parseColor("#FEE2E2"), Color.parseColor("#FCA5A5")
-        )
-
-        fun of(priority: Int): PriorityStyle = when {
-            priority <= 1 -> LOW
-            priority == 2 -> LOWER
-            priority == 3 -> NORMAL
-            priority == 4 -> HIGH
-            else -> URGENT
+        fun of(context: Context, priority: Int): PriorityStyle {
+            fun color(res: Int) = ContextCompat.getColor(context, res)
+            return when {
+                priority <= 1 -> PriorityStyle("低优先级", color(R.color.prio_low_text), color(R.color.prio_low_bg), color(R.color.prio_low_border))
+                priority == 2 -> PriorityStyle("较低", color(R.color.prio_lower_text), color(R.color.prio_lower_bg), color(R.color.prio_lower_border))
+                priority == 3 -> PriorityStyle("普通", color(R.color.prio_normal_text), color(R.color.prio_normal_bg), color(R.color.prio_normal_border))
+                priority == 4 -> PriorityStyle("高优先级", color(R.color.prio_high_text), color(R.color.prio_high_bg), color(R.color.prio_high_border))
+                else -> PriorityStyle("紧急", color(R.color.prio_urgent_text), color(R.color.prio_urgent_bg), color(R.color.prio_urgent_border))
+            }
         }
     }
 }

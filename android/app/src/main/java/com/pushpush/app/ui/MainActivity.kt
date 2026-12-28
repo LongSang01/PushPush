@@ -25,6 +25,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -54,8 +56,8 @@ class MainActivity : AppCompatActivity() {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    private lateinit var pairPanel: LinearLayout
-    private lateinit var statusPanel: LinearLayout
+    private lateinit var pairPanel: com.google.android.material.card.MaterialCardView
+    private lateinit var statusPanel: com.google.android.material.card.MaterialCardView
     private lateinit var serverInput: EditText
     private lateinit var codeInput: EditText
     private lateinit var nameInput: EditText
@@ -217,40 +219,20 @@ class MainActivity : AppCompatActivity() {
         showMessageDialog(m)
     }
 
-    private fun createLightDialog(view: View): AlertDialog {
-        val dialog = AlertDialog.Builder(this)
-            .setView(view)
-            .create()
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        return dialog
-    }
-
-    private fun showLightDialog(dialog: AlertDialog) {
-        if (isFinishing || isDestroyed) return
-        try {
-            dialog.show()
-            val width = (resources.displayMetrics.widthPixels * 0.9f).toInt()
-            dialog.window?.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        } catch (e: Exception) {
-            android.util.Log.w("PushPush", "show dialog failed: ${e.message}")
-        }
-    }
-
     private fun showMessageDialog(m: LocalMessage) {
         val safeUrl = if (m.clickUrl.startsWith("https://")) m.clickUrl else ""
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_message, null, false)
-        val st = PriorityStyle.of(m.priority)
+        val st = PriorityStyle.of(this, m.priority)
         val dp = resources.displayMetrics.density
 
         val badge = view.findViewById<TextView>(R.id.dlgBadge)
         badge.text = st.label
         badge.setTextColor(st.accent)
-        badge.background = st.pillBackground(8f * dp)
+        badge.background = st.pillBackground(10f * dp)
         badge.setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
 
         view.findViewById<TextView>(R.id.dlgTime).text =
-            SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(m.createdAt))
-        view.findViewById<TextView>(R.id.dlgTitle).text = m.title.ifEmpty { "推送通知" }
+            SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(m.createdAt))
 
         val scroll = view.findViewById<ScrollView>(R.id.dlgScroll)
         view.findViewById<TextView>(R.id.dlgBody).text = m.body.ifEmpty { "（无正文）" }
@@ -259,16 +241,28 @@ class MainActivity : AppCompatActivity() {
         if (safeUrl.isNotEmpty()) {
             urlView.text = safeUrl
             urlView.visibility = View.VISIBLE
+            (urlView.parent as? View)?.visibility = View.VISIBLE
+            val copyLink = View.OnLongClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("下载链接", safeUrl))
+                if (Build.VERSION.SDK_INT < 33) {
+                    Toast.makeText(this, "链接已复制", Toast.LENGTH_SHORT).show()
+                }
+                true
+            }
+            urlView.setOnLongClickListener(copyLink)
+            (urlView.parent as? View)?.setOnLongClickListener(copyLink)
         } else {
             urlView.visibility = View.GONE
+            (urlView.parent as? View)?.visibility = View.GONE
         }
 
-        val dialog = createLightDialog(view)
-        view.findViewById<TextView>(R.id.dlgCloseBtn).setOnClickListener { dialog.dismiss() }
-        val openBtn = view.findViewById<TextView>(R.id.dlgOpenBtn)
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(m.title.ifEmpty { "推送通知" })
+            .setView(view)
+            .setNegativeButton("关闭", null)
         if (safeUrl.isNotEmpty()) {
-            openBtn.setOnClickListener {
-                dialog.dismiss()
+            builder.setPositiveButton("打开链接") { _, _ ->
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
                 } catch (_: ActivityNotFoundException) {
@@ -277,18 +271,23 @@ class MainActivity : AppCompatActivity() {
                     toast("无法打开该链接")
                 }
             }
-        } else {
-            openBtn.visibility = View.GONE
         }
+        val dialog = builder.create()
         dialog.setOnShowListener {
-            val maxBody = (resources.displayMetrics.heightPixels * 0.4f).toInt()
+            val maxBody = (resources.displayMetrics.heightPixels * 0.36f).toInt()
             if (scroll.height > maxBody) {
                 val lp = scroll.layoutParams
                 lp.height = maxBody
                 scroll.layoutParams = lp
             }
         }
-        showLightDialog(dialog)
+        if (!isFinishing && !isDestroyed) {
+            try {
+                dialog.show()
+            } catch (e: Exception) {
+                android.util.Log.w("PushPush", "show msg dialog failed: ${e.message}")
+            }
+        }
     }
 
     private fun startQrScan() {
@@ -375,22 +374,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmUnbind() {
-        val view = LayoutInflater.from(this).inflate(R.layout.dialog_confirm, null, false)
-        val dialog = createLightDialog(view)
-        view.findViewById<TextView>(R.id.cancelBtn).setOnClickListener { dialog.dismiss() }
-        view.findViewById<TextView>(R.id.confirmBtn).setOnClickListener {
-            dialog.dismiss()
-            KeepAliveWorker.cancel(this)
-            KeepAliveAlarm.cancel(this)
-            stopService(Intent(this, SubscriberService::class.java))
-            store.clear()
-            KeepAliveAccessibilityService.sync(this)
-            executor.execute { db.clearAll() }
-            toast("已解绑")
-            refreshStatusUi()
-            refreshListAsync()
+        if (isFinishing || isDestroyed) return
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("解绑此设备？")
+            .setMessage("将清除本机加密保存的设备凭证并停止后台推送服务。服务器端可在管理后台彻底删除该设备。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("解绑") { _, _ ->
+                KeepAliveWorker.cancel(this)
+                KeepAliveAlarm.cancel(this)
+                stopService(Intent(this, SubscriberService::class.java))
+                store.clear()
+                KeepAliveAccessibilityService.sync(this)
+                executor.execute { db.clearAll() }
+                toast("已解绑")
+                refreshStatusUi()
+                refreshListAsync()
+            }
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(
+                ContextCompat.getColor(this, R.color.error_red)
+            )
         }
-        showLightDialog(dialog)
+        try {
+            dialog.show()
+        } catch (e: Exception) {
+            android.util.Log.w("PushPush", "show unbind dialog failed: ${e.message}")
+        }
     }
 
     private fun openBatterySettings() {
