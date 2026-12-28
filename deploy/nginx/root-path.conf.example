@@ -1,7 +1,7 @@
 # 根路径部署示例：https://push.example.com/
 # 1) 将 map 块放入 Nginx 的 http { ... } 上下文（全局只需放一次，用于传递 WebSocket Upgrade）
 # 注意：server_name 必须配置为正式域名；建议另配 default_server 对未知 Host 返回 444，
-#       并在管理后台「系统设置」配置「公网访问地址覆盖（PublicURL）」，防止 Host 投毒二维码。
+#       并在管理后台「系统设置」配置「公网访问地址覆盖（PublicURL）」，固定二维码中的外部地址。
 map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
@@ -21,7 +21,7 @@ server {
     client_max_body_size 16k;
 
     # HTTP 80 跳转：另配 listen 80 的 server 块 return 301 https://$host$request_uri;
-    # 防 Host 投毒示例（放 http {} 下）：server { listen 443 ssl default_server; server_name _; ssl_reject_handshake on; }
+    # 默认拒绝未知域名的示例（放 http {} 下）：server { listen 443 ssl default_server; server_name _; ssl_reject_handshake on; }
 
     # WSS 长连接：单独路径便于关闭访问日志、放宽读超时
     location = /v1/ws {
@@ -30,12 +30,12 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        # 覆盖式传递真实 IP 与协议，防客户端伪造代理头绕过限流/白名单
+        # 覆盖式传递真实 IP 与协议
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $http_host; # 保留非标准端口（如 :8443）
-        proxy_set_header X-Forwarded-Prefix ""; # 根路径部署清空该头，防客户端伪造前缀
+        proxy_set_header X-Forwarded-Prefix ""; # 根路径部署清空该头
 
         # 超时链：最大心跳间隔可达 3600s(60m)，Nginx 读超时设为 65m 避免提前切断空闲连接
         proxy_read_timeout 65m;
@@ -55,7 +55,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Host $http_host; # 保留非标准端口（如 :8443）
-        proxy_set_header X-Forwarded-Prefix ""; # 根路径部署清空该头，防客户端伪造前缀
+        proxy_set_header X-Forwarded-Prefix ""; # 根路径部署清空该头
 
         proxy_read_timeout 65m;
         proxy_send_timeout 30s;

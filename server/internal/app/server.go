@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"pushpush/internal/pull"
 	"pushpush/internal/security"
 	"pushpush/internal/stats"
 )
@@ -35,6 +36,7 @@ type Server struct {
 	hub   *WSSHub
 	stats *StatsEngine
 	sse   *sseBroker
+	pull  *pull.Engine
 
 	certReloader *certReloader
 	startTime    time.Time
@@ -70,6 +72,15 @@ func NewServer(cfg *Config, st *Store) (*Server, error) {
 	s.hub = NewWSSHub(s)
 	s.stats = stats.NewStatsEngine(st, s.hub.OnlineCount)
 	s.sse = newSSEBroker()
+	s.pull = pull.NewEngine(st, cfg.PullBlockedNets(), func(groupIDs []int64, title, body, clickURL, tag string, priority int, idemKey string) error {
+		_, _, err := s.publish(0, groupIDs, PublishInput{
+			Title: title, Body: body, ClickURL: clickURL, Tag: tag, Priority: priority,
+		}, idemKey)
+		return err
+	})
+	if err := s.pull.SeedBuiltins(); err != nil {
+		return nil, fmt.Errorf("初始化拉取内置模板失败: %w", err)
+	}
 
 	if cfg.IsTLS() {
 		s.certReloader = newCertReloader(cfg.TLSCert, cfg.TLSKey)
@@ -135,6 +146,9 @@ func (s *Server) updateSettings(newCfg AppSettings) error {
 
 func (s *Server) RunBackground(ctx context.Context) {
 	go s.stats.Run(ctx)
+	if s.pull != nil {
+		go s.pull.Run(ctx)
+	}
 	go s.st.CleanupExpired(ctx, func() int { return s.getSettings().RetentionDays })
 	go func() {
 		t := time.NewTicker(60 * time.Second)
@@ -259,12 +273,9 @@ func (s *Server) publish(apiKeyID int64, targetGroupIDs []int64, in PublishInput
 		s.st.WriteMu.Unlock()
 		return nil, false, txErr
 	}
-	res, err := tx.Exec(`INSERT INTO messages(id,api_key_id,title,body,priority,tag,click_url,idempotency_key,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?)`, msgID, apiKeyID, in.Title, in.Body, in.Priority, in.Tag, in.ClickURL, nullableStr(scopedKey), now)
-	var newSeq int64
-	if err == nil {
-		newSeq, err = res.LastInsertId()
-	}
+	newSeq := s.st.NextID()
+	_, err := tx.Exec(`INSERT INTO messages(seq,id,api_key_id,title,body,priority,tag,click_url,idempotency_key,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, newSeq, msgID, apiKeyID, in.Title, in.Body, in.Priority, in.Tag, in.ClickURL, nullableStr(scopedKey), now)
 	if err == nil {
 		for _, gid := range targetGroupIDs {
 			if _, err = tx.Exec(`INSERT INTO message_groups(message_seq, group_id) VALUES(?,?)`, newSeq, gid); err != nil {
@@ -368,7 +379,7 @@ func (s *Server) buildHTTPServer() *http.Server {
 		Addr:              s.cfg.Listen,
 		Handler:           s.basePathMiddleware(s.withBaseMiddleware(mux)),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second, // 防慢请求体 Slowloris；不设短 WriteTimeout 以免影响 SSE（WS 升级后自行管理 deadline）
+		ReadTimeout:       30 * time.Second, // 不设 WriteTimeout 以支持 SSE 长连接
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}

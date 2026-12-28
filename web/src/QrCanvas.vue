@@ -33,9 +33,7 @@ function draw() {
         }
       }
     }
-  } catch (e) {
-    console.error('QR 绘制失败', e)
-  }
+  } catch {}
 }
 
 onMounted(draw)

@@ -31,7 +31,7 @@
     </div>
 
     <div class="card">
-      <h3>已有 Key（服务端只保存哈希，完整密钥仅在创建时显示一次）</h3>
+      <h3>已有 Key（共 {{ total }} 个 · 服务端只保存哈希，完整密钥仅在创建时显示一次）</h3>
       <div class="table-wrap">
         <table>
           <thead><tr><th>标签</th><th>Key 前缀</th><th>可推送分组</th><th>状态</th><th>限流配置</th><th>IP 白名单</th><th>最近使用</th><th>操作</th></tr></thead>
@@ -57,6 +57,7 @@
           </tbody>
         </table>
       </div>
+      <Pager :total="total" :page="page" :page-size="20" @change="onPageChange" />
     </div>
 
     <!-- 一次性完整 Key 展示弹窗 -->
@@ -167,6 +168,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { api, toast, fmtTime, copyText, publicBaseUrl, subPathPrefix } from '../api.js'
 import GroupMultiSelect from '../GroupMultiSelect.vue'
+import Pager from '../Pager.vue'
 
 const items = ref([])
 const busy = ref(false)
@@ -265,16 +267,30 @@ async function loadPublicBase() {
   } catch (_) { /* 获取失败时保留 window.location.origin + subPathPrefix() 回退值 */ }
 }
 
+const total = ref(0)
+const page = ref(1)
+
 async function load() {
+  const reqPage = page.value
   try {
-    const res = await api('/admin/api/keys')
-    items.value = res.items || []
+    const res = await api(`/admin/api/keys?page=${reqPage}&page_size=20`)
+    if (reqPage !== page.value) return
+    const list = res.items || []
+    const t = res.total || 0
+    total.value = t
+    if (!list.length && reqPage > 1) {
+      page.value = Math.max(1, Math.ceil(t / 20))
+      return load()
+    }
+    items.value = list
   } catch (e) { toast(e.message, 'error') }
 }
 
+function onPageChange(p) { page.value = p; load() }
+
 async function loadGroups() {
   try {
-    const res = await api('/admin/api/groups')
+    const res = await api('/admin/api/groups?page_size=500')
     groups.value = res.items || []
     if (!createForm.value.group_ids.length && groups.value.length) {
       const def = groups.value.find(g => g.is_default) || groups.value[0]

@@ -9,3 +9,6 @@ data_dir: "/opt/pushpush/data"
 
 # 可选：默认可信代理为 127.0.0.1 / ::1。只有 Nginx 在另一台机器上时才需要改为那台机器的 IP/CIDR：
 # trusted_proxies: ["127.0.0.1", "::1"]
+# 可选：定时拉取 SSRF IP 黑名单（不填默认拦截所有私网/回环/链路本地/CGNAT/组播/保留网段；修改后重启服务生效）
+# pull_blocked_cidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16"]
+# pull_allow_private_targets: false

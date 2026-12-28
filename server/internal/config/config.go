@@ -23,7 +23,37 @@ type Config struct {
 	BasePath       string   `yaml:"base_path"`
 	TrustedProxies []string `yaml:"trusted_proxies"`
 
-	trustedNets []*net.IPNet
+	PullAllowPrivateTargets bool     `yaml:"pull_allow_private_targets"`
+	PullBlockedCIDRs        []string `yaml:"pull_blocked_cidrs"`
+
+	trustedNets     []*net.IPNet
+	pullBlockedNets []*net.IPNet
+}
+
+// DefaultPullBlockedCIDRs 默认拦截的私网、回环、链路本地、CGNAT、组播与保留地址段。
+var DefaultPullBlockedCIDRs = []string{
+	"0.0.0.0/8",
+	"10.0.0.0/8",
+	"100.64.0.0/10",
+	"127.0.0.0/8",
+	"169.254.0.0/16",
+	"172.16.0.0/12",
+	"192.0.0.0/24",
+	"192.0.2.0/24",
+	"192.88.99.0/24",
+	"192.168.0.0/16",
+	"198.18.0.0/15",
+	"198.51.100.0/24",
+	"203.0.113.0/24",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::/128",
+	"::1/128",
+	"100::/64",
+	"2001:db8::/32",
+	"fc00::/7",
+	"fe80::/10",
+	"ff00::/8",
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -124,6 +154,20 @@ func (c *Config) Validate() error {
 		c.trustedNets = append(c.trustedNets, n)
 	}
 
+	blocked := c.PullBlockedCIDRs
+	if blocked == nil {
+		blocked = DefaultPullBlockedCIDRs
+	}
+	parsedBlocked, err := parseIPNetList(blocked)
+	if err != nil {
+		return fmt.Errorf("pull_blocked_cidrs 配置无效: %w", err)
+	}
+	if c.PullAllowPrivateTargets {
+		c.pullBlockedNets = nil
+	} else {
+		c.pullBlockedNets = parsedBlocked
+	}
+
 	if c.TLSCert != "" {
 		if err := checkCertPair(c.TLSCert, c.TLSKey); err != nil {
 			return err
@@ -146,6 +190,38 @@ func checkCertPair(certFile, keyFile string) error {
 		return fmt.Errorf("证书与私钥不匹配或格式错误: %w", err)
 	}
 	return nil
+}
+
+// PullBlockedNets 返回拉取功能生效的拦截网段列表，空切片表示不拦截。
+func (c *Config) PullBlockedNets() []*net.IPNet {
+	return c.pullBlockedNets
+}
+
+func parseIPNetList(entries []string) ([]*net.IPNet, error) {
+	out := make([]*net.IPNet, 0, len(entries))
+	for _, entry := range entries {
+		e := strings.TrimSpace(entry)
+		if e == "" {
+			continue
+		}
+		if !strings.Contains(e, "/") {
+			ip := net.ParseIP(e)
+			if ip == nil {
+				return nil, fmt.Errorf("无效的 IP: %s", e)
+			}
+			if ip.To4() != nil {
+				e += "/32"
+			} else {
+				e += "/128"
+			}
+		}
+		_, n, err := net.ParseCIDR(e)
+		if err != nil {
+			return nil, fmt.Errorf("无效的网段 %s: %w", e, err)
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 func (c *Config) IsTLS() bool { return c.TLSCert != "" }

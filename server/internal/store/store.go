@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,6 +19,7 @@ import (
 type Store struct {
 	DB      *sql.DB
 	WriteMu *sync.Mutex
+	idLast  atomic.Int64
 }
 
 func OpenStore(dataDir string) (*Store, error) {
@@ -31,18 +33,61 @@ func OpenStore(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 最多 4 条连接（WAL 下读写可并发，写操作在应用层 writeMu 串行化），避免多连接吃内存
+	// WAL 下读写并发，写操作在应用层 writeMu 串行化
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 
 	s := &Store{DB: db, WriteMu: &sync.Mutex{}}
+	s.idLast.Store(time.Now().UnixMilli())
 	if err := s.initSchema(); err != nil {
 		db.Close()
 		return nil, err
 	}
-	// 文件权限收紧，防止本机其他用户读取哈希与消息
+	s.reseedIDFloor()
 	_ = security.EnsurePrivateFile(path)
 	return s, nil
+}
+
+// NextID 生成 13 位毫秒时间戳 ID；同一毫秒内并发递增，保证全局唯一且严格单调递增。
+func (s *Store) NextID() int64 {
+	for {
+		cur := s.idLast.Load()
+		nxt := time.Now().UnixMilli()
+		if nxt <= cur {
+			nxt = cur + 1
+		}
+		if s.idLast.CompareAndSwap(cur, nxt) {
+			return nxt
+		}
+	}
+}
+
+func (s *Store) reseedIDFloor() {
+	queries := []string{
+		`SELECT COALESCE(MAX(seq),0) FROM messages`,
+		`SELECT COALESCE(MAX(id),0) FROM api_keys`,
+		`SELECT COALESCE(MAX(id),0) FROM devices`,
+		`SELECT COALESCE(MAX(id),0) FROM device_groups`,
+		`SELECT COALESCE(MAX(id),0) FROM admin_users`,
+		`SELECT COALESCE(MAX(id),0) FROM audit_logs`,
+		`SELECT COALESCE(MAX(id),0) FROM pull_rate_groups`,
+		`SELECT COALESCE(MAX(id),0) FROM pull_sources`,
+		`SELECT COALESCE(MAX(id),0) FROM pull_tasks`,
+		`SELECT COALESCE(MAX(id),0) FROM pull_runs`,
+	}
+	floor := time.Now().UnixMilli()
+	for _, q := range queries {
+		var maxID int64
+		if err := s.DB.QueryRow(q).Scan(&maxID); err == nil && maxID > floor {
+			floor = maxID
+		}
+	}
+	for {
+		cur := s.idLast.Load()
+		if floor <= cur || s.idLast.CompareAndSwap(cur, floor) {
+			return
+		}
+	}
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
@@ -94,7 +139,7 @@ func (s *Store) initSchema() error {
 		) WITHOUT ROWID`,
 		`CREATE INDEX IF NOT EXISTS idx_msg_groups_group ON message_groups(group_id, message_seq)`,
 		`CREATE TABLE IF NOT EXISTS messages (
-			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			seq INTEGER PRIMARY KEY,
 			id TEXT NOT NULL UNIQUE,
 			api_key_id INTEGER NOT NULL,
 			title TEXT NOT NULL,
@@ -132,13 +177,69 @@ func (s *Store) initSchema() error {
 			value TEXT NOT NULL
 		) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS audit_logs (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			id INTEGER PRIMARY KEY,
 			ts INTEGER NOT NULL,
 			event TEXT NOT NULL,
 			ip TEXT NOT NULL DEFAULT '',
 			detail TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts)`,
+		`CREATE TABLE IF NOT EXISTS pull_rate_groups (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			per_minute INTEGER NOT NULL DEFAULT 30,
+			per_hour INTEGER NOT NULL DEFAULT 0,
+			concurrency INTEGER NOT NULL DEFAULT 2,
+			cooldown_until INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS pull_sources (
+			id INTEGER PRIMARY KEY,
+			slug TEXT NOT NULL UNIQUE,
+			name TEXT NOT NULL,
+			yaml TEXT NOT NULL,
+			is_builtin INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS pull_tasks (
+			id INTEGER PRIMARY KEY,
+			source_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			params_json TEXT NOT NULL DEFAULT '{}',
+			auth_token TEXT NOT NULL DEFAULT '',
+			cron TEXT NOT NULL DEFAULT '',
+			timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+			rate_group_id INTEGER NOT NULL DEFAULT 0,
+			group_ids_json TEXT NOT NULL DEFAULT '[]',
+			notify_on_first_run INTEGER NOT NULL DEFAULT 0,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			last_version TEXT NOT NULL DEFAULT '',
+			last_etag TEXT NOT NULL DEFAULT '',
+			last_modified TEXT NOT NULL DEFAULT '',
+			last_status TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_run_at INTEGER NOT NULL DEFAULT 0,
+			next_run_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_pull_tasks_due ON pull_tasks(enabled, next_run_at)`,
+		`CREATE TABLE IF NOT EXISTS pull_runs (
+			id INTEGER PRIMARY KEY,
+			task_id INTEGER NOT NULL,
+			rate_group_id INTEGER NOT NULL DEFAULT 0,
+			started_at INTEGER NOT NULL,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			http_status INTEGER NOT NULL DEFAULT 0,
+			result TEXT NOT NULL,
+			version TEXT NOT NULL DEFAULT '',
+			pushed INTEGER NOT NULL DEFAULT 0,
+			message TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_pull_runs_task ON pull_runs(task_id, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_pull_runs_group_time ON pull_runs(rate_group_id, started_at)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.DB.Exec(q); err != nil {
@@ -181,11 +282,11 @@ func (s *Store) migrateSchema() error {
 	var defID int64
 	err := s.DB.QueryRow(`SELECT id FROM device_groups WHERE is_default=1 ORDER BY id LIMIT 1`).Scan(&defID)
 	if err != nil {
-		res, err := s.DB.Exec(`INSERT INTO device_groups(name,is_default,created_at) VALUES('默认分组',1,?)`, time.Now().UnixMilli())
+		defID = s.NextID()
+		_, err := s.DB.Exec(`INSERT INTO device_groups(id,name,is_default,created_at) VALUES(?,'默认分组',1,?)`, defID, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}
-		defID, _ = res.LastInsertId()
 	}
 	if _, err := s.DB.Exec(`UPDATE devices SET group_id=? WHERE group_id NOT IN (SELECT id FROM device_groups)`, defID); err != nil {
 		return err
@@ -332,8 +433,9 @@ func (s *Store) SaveSettings(cfg AppSettings) error {
 
 func (s *Store) Audit(event, ip, detail string) {
 	detail = security.TruncateUTF8Bytes(detail, 300)
+	id := s.NextID()
 	s.WriteMu.Lock()
-	_, err := s.DB.Exec(`INSERT INTO audit_logs(ts,event,ip,detail) VALUES(?,?,?,?)`, time.Now().UnixMilli(), event, ip, detail)
+	_, err := s.DB.Exec(`INSERT INTO audit_logs(id,ts,event,ip,detail) VALUES(?,?,?,?,?)`, id, time.Now().UnixMilli(), event, ip, detail)
 	s.WriteMu.Unlock()
 	if err != nil {
 		log.Printf("[audit] 写入失败: %v", err)
@@ -348,11 +450,24 @@ type AuditRow struct {
 	Detail string `json:"detail"`
 }
 
+func (s *Store) CountAudit() int {
+	var n int
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs`).Scan(&n)
+	return n
+}
+
 func (s *Store) ListAudit(limit int) []AuditRow {
+	return s.ListAuditPage(limit, 0)
+}
+
+func (s *Store) ListAuditPage(limit, offset int) []AuditRow {
 	if limit <= 0 || limit > 500 {
-		limit = 200
+		limit = 20
 	}
-	rows, err := s.DB.Query(`SELECT id,ts,event,ip,detail FROM audit_logs ORDER BY id DESC LIMIT ?`, limit)
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := s.DB.Query(`SELECT id,ts,event,ip,detail FROM audit_logs ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil
 	}
@@ -388,7 +503,7 @@ func (s *Store) CleanupExpired(ctx context.Context, getDays func() int) {
 		s.WriteMu.Lock()
 		_, _ = s.DB.Exec(`DELETE FROM message_delivery WHERE message_seq NOT IN (SELECT seq FROM messages)`)
 		// 审计日志最多保留最近 10000 条
-		_, _ = s.DB.Exec(`DELETE FROM audit_logs WHERE id <= (SELECT COALESCE(MAX(id),0) - 10000 FROM audit_logs)`)
+		_, _ = s.DB.Exec(`DELETE FROM audit_logs WHERE id < (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1 OFFSET 9999)`)
 		s.WriteMu.Unlock()
 	}
 	run()

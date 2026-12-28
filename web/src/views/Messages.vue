@@ -143,7 +143,7 @@ function sourceLabel(m) {
 
 async function loadGroups() {
   try {
-    const res = await api('/admin/api/groups')
+    const res = await api('/admin/api/groups?page_size=500')
     groups.value = res.items || []
     if (!form.value.group_ids.length && groups.value.length) {
       const def = groups.value.find(g => g.is_default) || groups.value[0]

@@ -156,5 +156,5 @@ func runResetAdmin(args []string) {
 	st.Audit("admin_password_reset_cli", "localhost", "通过 CLI reset-admin 重置管理员密码")
 	fmt.Printf("\n管理员密码已重置（同时已关闭 TOTP 两步验证）。\n")
 	fmt.Printf("新密码（请立即登录后在设置页修改）: %s\n\n", newPw)
-	fmt.Printf("为使内存中的旧会话立即失效，请重启服务：systemctl restart push\n")
+	fmt.Printf("为使内存中的旧会话立即失效，请重启服务：systemctl restart pushpush\n")
 }

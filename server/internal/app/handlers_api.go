@@ -15,7 +15,6 @@ import (
 )
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	// 强制 application/json，阻止跨站 text/plain 表单绕过预检发送 JSON（配合 SameSite=Strict 防 CSRF）
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		writeErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type 必须为 application/json")
 		return false
@@ -116,19 +115,23 @@ func (s *Server) handleHTTPAck(w http.ResponseWriter, r *http.Request) {
 	}
 	groupID := dev.GroupID
 	_ = s.st.DB.QueryRow(`SELECT group_id FROM devices WHERE id=?`, dev.ID).Scan(&groupID)
-	accepted := 0
-	maxAckSeq := dev.LastAckSeq
+	seqs := make([]int64, len(items))
+	for i, it := range items {
+		seqs[i] = it.Seq
+	}
+	targets := s.messageSeqsForGroup(seqs, groupID)
+	filtered := make([]ackItem, 0, len(items))
 	for _, it := range items {
-		const via = 2 // HTTP 补报一律标记为补拉，不允许伪造 via=1 污染实时 P95
-		if !s.messageTargetsGroup(it.Seq, groupID) {
+		if !targets[it.Seq] {
 			continue
 		}
-		if s.stats.Record(dev.ID, it.Seq, it.Flags, via) {
-			accepted++
-			if it.Flags&FlagArrived != 0 && it.Seq > maxAckSeq {
-				maxAckSeq = it.Seq
-			}
-		}
+		it.Via = 2 // HTTP 补报标记为补拉
+		filtered = append(filtered, it)
+	}
+	accepted, maxArrived := s.stats.RecordBatch(dev.ID, filtered)
+	maxAckSeq := dev.LastAckSeq
+	if maxArrived > maxAckSeq {
+		maxAckSeq = maxArrived
 	}
 	if maxAckSeq > dev.LastAckSeq {
 		s.st.WriteMu.Lock()
@@ -172,14 +175,14 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error", "默认分组不存在")
 		return
 	}
+	id := s.st.NextID()
 	s.st.WriteMu.Lock()
-	res, err := s.st.DB.Exec(`INSERT INTO devices(name,group_id,token_prefix,token_hash,enabled,created_at) VALUES(?,?,?,?,1,?)`, name, groupID, prefix, hash, now)
+	_, err := s.st.DB.Exec(`INSERT INTO devices(id,name,group_id,token_prefix,token_hash,enabled,created_at) VALUES(?,?,?,?,?,1,?)`, id, name, groupID, prefix, hash, now)
 	s.st.WriteMu.Unlock()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db_error", "保存设备失败")
 		return
 	}
-	id, _ := res.LastInsertId()
 	s.st.Audit("device_paired", ip, "新设备配对: "+name)
 	s.sse.Broadcast("device", map[string]any{"event": "paired", "device_id": id})
 
@@ -203,7 +206,7 @@ func (s *Server) publicBaseURL(r *http.Request) string {
 			return strings.TrimRight(u.Scheme+"://"+u.Host, "/") + s.externalPrefix(r)
 		}
 	}
-	// 未配置 public_url 时，仅允许从 IP 字面量或 localhost 的 Host 推导，防止域名 Host 头污染配对二维码
+	// 未配置 public_url 时，仅允许从 IP 字面量或 localhost 的 Host 推导外部地址
 	host := strings.TrimSpace(r.Host)
 	if host == "" {
 		return ""

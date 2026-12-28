@@ -43,7 +43,6 @@ class SubscriberService : Service() {
     companion object {
         const val CHANNEL_SERVICE = "service_channel"
         private const val NOTIF_SERVICE_ID = 2586
-        private const val ACTION_DISMISS = "com.pushpush.app.action.DISMISS"
         const val ACTION_OPEN_MSG = "com.pushpush.app.action.OPEN_MSG"
         const val EXTRA_INTENT_NONCE = "com.pushpush.app.extra.INTENT_NONCE"
         private const val EXTRA_RESET_AUTH = "com.pushpush.app.extra.RESET_AUTH"
@@ -128,7 +127,7 @@ class SubscriberService : Service() {
             updateServiceNotification(statusText)
             return
         }
-        // 仅在既无连接也无进行中的握手时重连；不清零退避，避免抖动网络下形成无退避重连风暴
+        // 仅在既无连接也无进行中的握手时重连，并保留退避间隔
         if (ws == null && !connecting) {
             connectSocket()
         }
@@ -348,7 +347,6 @@ class SubscriberService : Service() {
         val gen = connectGen
         val pingSec = store.getPingIntervalSec()
         if (pingClient == null || clientPingSec != pingSec) {
-            // newBuilder 共享底层连接池与线程池，不会每次新建线程
             pingClient = api.http.newBuilder().pingInterval(pingSec.toLong(), TimeUnit.SECONDS).build()
             clientPingSec = pingSec
         }
@@ -453,7 +451,7 @@ class SubscriberService : Service() {
         mainHandler.removeCallbacks(reconnectRunnable)
         val exp = backoffAttempt.coerceIn(0, 6)
         val capMs = minOf(60_000L, 1000L shl exp) // 1s,2s,4s,8s,16s,32s,60s 封顶
-        // Full Jitter 全随机抖动，避免多设备同时重连
+        // Full Jitter 全随机退避
         val delayMs = if (capMs <= 1000L) random.nextInt(500, 1000).toLong() else random.nextLong(capMs / 3, capMs)
         backoffAttempt++
         statusText = "断线，${(delayMs + 500) / 1000}s 后重连"
@@ -606,7 +604,7 @@ class SubscriberService : Service() {
                     val server = store.getServerUrl() ?: return@execute
                     val token = store.getToken() ?: return@execute
 
-                    // 1. 分批游标读取离线期间暂存的 ACK，尽量取全（上限 5 万条防极端膨胀）
+                    // 分批游标读取离线期间暂存的 ACK（上限 5 万条）
                     var afterSeq = 0L
                     var readCount = 0
                     while (readCount < 50_000) {
@@ -662,7 +660,7 @@ class SubscriberService : Service() {
                         if (nowLast >= res.latestSeq || res.messages.size < 200) break
                     }
 
-                    // 3. 每批最多 500 条循环 HTTP ACK；失败批次及未发送批次全部回存 outbox 后终止本轮，避免弱网猛发
+                    // 每批最多 500 条循环 HTTP ACK；失败批次及未发送批次回存 outbox 后终止本轮
                     if (!authFailed && !authInvalid && merged.isNotEmpty()) {
                         val all = merged.values.toList()
                         var index = 0
@@ -705,7 +703,7 @@ class SubscriberService : Service() {
         }
     }
 
-    // ---------------- 通知构建与防轰炸 ----------------
+    // ---------------- 通知构建 ----------------
 
     private fun showMessageNotification(m: LocalMessage, via: Int): Boolean {
         return showPushMessageNotification(this, store, m, via)

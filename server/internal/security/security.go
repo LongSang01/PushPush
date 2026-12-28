@@ -69,7 +69,7 @@ func HashEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// Argon2id 使用低内存安全参数（19 MiB, t=2, p=1，符合 OWASP 推荐下限）。
+// Argon2id 参数（19 MiB, t=2, p=1）。
 const (
 	argonMem    uint32 = 19 * 1024
 	argonTime   uint32 = 2
@@ -77,7 +77,7 @@ const (
 	argonKeyLen        = 32
 )
 
-// argonSem 全局限制并发 Argon2id 计算数量（19MiB/次，最多同时 3 次约 57MiB），防内存型 DoS。
+// argonSem 全局 Argon2id 并发槽位上限。
 var argonSem = make(chan struct{}, 3)
 
 func HashPassword(pw string) (string, error) {
@@ -118,7 +118,6 @@ func verifyPasswordInner(encoded, pw string) bool {
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil {
 		return false
 	}
-	// 限制从数据库读出的参数，防异常值导致内存放大
 	if m < 1024 || m > 64*1024 || t < 1 || t > 10 || p < 1 || p > 4 {
 		return false
 	}
@@ -165,7 +164,7 @@ func totpStepCode(secret string, counter int64) (string, error) {
 	return fmt.Sprintf("%06d", code%1000000), nil
 }
 
-// VerifyTOTPStep 校验 TOTP 并返回命中的时间步（用于服务端防重放）；允许 ±1 步时钟偏移。
+// VerifyTOTPStep 校验 TOTP 并返回命中的时间步，允许 ±1 步时钟偏移。
 func VerifyTOTPStep(secret, code string, now time.Time) (int64, bool) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 || secret == "" {
@@ -201,7 +200,6 @@ func ClientIP(r *http.Request, cfg *config.Config) string {
 		return host
 	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// 从右往左跳过可信代理，取第一个非可信代理的地址（优先 XFF 链，防伪造单一 X-Real-IP 头覆盖）
 		parts := strings.Split(xff, ",")
 		for i := len(parts) - 1; i >= 0; i-- {
 			ipStr := strings.TrimSpace(parts[i])
@@ -247,11 +245,11 @@ func IPAllowed(list, ipStr string) bool {
 	return false
 }
 
-// 固定容量、带窗口过期的 IP 失败计数器，防止内存型 DoS。
 type FailLimiter struct {
-	mu      sync.Mutex
-	maxSize int
-	entries map[string]*failEntry
+	mu        sync.Mutex
+	maxSize   int
+	entries   map[string]*failEntry
+	lastClean time.Time
 }
 
 type failEntry struct {
@@ -261,24 +259,37 @@ type failEntry struct {
 }
 
 func NewFailLimiter() *FailLimiter {
-	return &FailLimiter{maxSize: 10000, entries: make(map[string]*failEntry)}
+	return &FailLimiter{maxSize: 10000, entries: make(map[string]*failEntry), lastClean: time.Now()}
+}
+
+func (f *FailLimiter) cleanLocked(now time.Time, window time.Duration) {
+	if now.Sub(f.lastClean) < 30*time.Second {
+		return
+	}
+	f.lastClean = now
+	for k, e := range f.entries {
+		if now.Sub(e.windowAt) > window*4 && now.After(e.lockedTo) {
+			delete(f.entries, k)
+		}
+	}
+}
+
+func (f *FailLimiter) evictOneLocked() {
+	for k := range f.entries {
+		delete(f.entries, k)
+		return
+	}
 }
 
 func (f *FailLimiter) Allow(key string, maxFails int, window, lockDur time.Duration) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := time.Now()
-	if len(f.entries) > 500 && now.Second()%10 == 0 {
-		for k, e := range f.entries {
-			if now.Sub(e.windowAt) > window*4 && now.After(e.lockedTo) {
-				delete(f.entries, k)
-			}
-		}
-	}
+	f.cleanLocked(now, window)
 	e, ok := f.entries[key]
 	if !ok {
 		if len(f.entries) >= f.maxSize {
-			return false // 表满时对陌生来源 fail-closed，保护已有账号
+			f.evictOneLocked()
 		}
 		e = &failEntry{windowAt: now}
 		f.entries[key] = e
@@ -297,10 +308,11 @@ func (f *FailLimiter) RecordFail(key string, maxFails int, window, lockDur time.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := time.Now()
+	f.cleanLocked(now, window)
 	e, ok := f.entries[key]
 	if !ok {
 		if len(f.entries) >= f.maxSize {
-			return
+			f.evictOneLocked()
 		}
 		e = &failEntry{windowAt: now}
 		f.entries[key] = e

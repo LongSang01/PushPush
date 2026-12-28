@@ -57,6 +57,27 @@ func (s *Server) routes() *http.ServeMux {
 	protected.HandleFunc("POST /admin/api/cert/reload", s.handleCertReload)
 	protected.HandleFunc("GET /admin/api/audit", s.handleAuditList)
 
+	// 定时拉取订阅
+	protected.HandleFunc("GET /admin/api/pull/tasks", s.handlePullListTasks)
+	protected.HandleFunc("POST /admin/api/pull/tasks", s.handlePullCreateTask)
+	protected.HandleFunc("POST /admin/api/pull/tasks/{id}/update", s.handlePullUpdateTask)
+	protected.HandleFunc("POST /admin/api/pull/tasks/{id}/delete", s.handlePullDeleteTask)
+	protected.HandleFunc("POST /admin/api/pull/tasks/{id}/run", s.handlePullRunTask)
+	protected.HandleFunc("POST /admin/api/pull/tasks/{id}/test", s.handlePullTestTask)
+	protected.HandleFunc("GET /admin/api/pull/tasks/{id}/runs", s.handlePullTaskRuns)
+
+	protected.HandleFunc("GET /admin/api/pull/groups", s.handlePullListGroups)
+	protected.HandleFunc("POST /admin/api/pull/groups", s.handlePullCreateGroup)
+	protected.HandleFunc("POST /admin/api/pull/groups/{id}/update", s.handlePullUpdateGroup)
+	protected.HandleFunc("POST /admin/api/pull/groups/{id}/delete", s.handlePullDeleteGroup)
+	protected.HandleFunc("POST /admin/api/pull/groups/{id}/clear-cooldown", s.handlePullClearGroupCooldown)
+
+	protected.HandleFunc("GET /admin/api/pull/sources", s.handlePullListSources)
+	protected.HandleFunc("POST /admin/api/pull/sources", s.handlePullCreateSource)
+	protected.HandleFunc("POST /admin/api/pull/sources/{id}/update", s.handlePullUpdateSource)
+	protected.HandleFunc("POST /admin/api/pull/sources/{id}/delete", s.handlePullDeleteSource)
+	protected.HandleFunc("POST /admin/api/pull/preview", s.handlePullPreview)
+
 	mux.Handle("/admin/api/", s.adminOriginCheck(s.requireAdmin(protected)))
 
 	// 管理端静态 SPA

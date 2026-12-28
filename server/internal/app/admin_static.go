@@ -10,8 +10,6 @@ import (
 	webfs "pushpush/web"
 )
 
-// ---- 管理端静态文件（内嵌 dist，防目录穿越与目录列表） ----
-
 func (s *Server) handleAdminStatic(w http.ResponseWriter, r *http.Request) {
 	s.adminSecurityHeaders(w, r)
 	sub := webfs.DistFS()
@@ -21,7 +19,6 @@ func (s *Server) handleAdminStatic(w http.ResponseWriter, r *http.Request) {
 	if p == "" {
 		p = "index.html"
 	}
-	// 防路径穿越：清理后拒绝包含 .. 的路径
 	cleaned := path.Clean("/" + p)[1:]
 	if cleaned == "" || strings.Contains(cleaned, "..") {
 		cleaned = "index.html"

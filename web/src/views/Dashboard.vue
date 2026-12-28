@@ -1,25 +1,25 @@
 <template>
   <div>
     <div class="grid cols-4">
-      <div class="card">
+      <div class="card stat-card accent-green">
         <div class="stat-label">在线设备</div>
-        <div class="stat-val">{{ ov.online_devices ?? 0 }} <span class="muted" style="font-size:16px">/ {{ ov.total_devices ?? 0 }}</span></div>
-        <div class="muted mt8">WSS 实时连接在线数</div>
+        <div class="stat-val">{{ ov.online_devices ?? 0 }} <span class="muted" style="font-size:15px;font-weight:500">/ {{ ov.total_devices ?? 0 }} 台</span></div>
+        <div class="muted stat-note">实时长连接在线设备数</div>
       </div>
-      <div class="card">
-        <div class="stat-label">近 24 小时发送消息</div>
-        <div class="stat-val">{{ ov.sent_24h ?? 0 }}</div>
-        <div class="muted mt8">预计投递 {{ ov.expected_deliveries ?? 0 }} 次</div>
+      <div class="card stat-card accent-blue">
+        <div class="stat-label">近 24 小时发送</div>
+        <div class="stat-val">{{ ov.sent_24h ?? 0 }} <span class="muted" style="font-size:15px;font-weight:500">条</span></div>
+        <div class="muted stat-note">预计投递 {{ ov.expected_deliveries ?? 0 }} 次</div>
       </div>
-      <div class="card">
+      <div class="card stat-card accent-purple">
         <div class="stat-label">到达 / 展示 / 点击</div>
-        <div class="stat-val" style="font-size:22px">{{ ov.arrived_24h ?? 0 }} / {{ ov.displayed_24h ?? 0 }} / {{ ov.clicked_24h ?? 0 }}</div>
-        <div class="muted mt8">到达率 {{ (ov.arrival_rate || 0).toFixed(1) }}%</div>
+        <div class="stat-val" style="font-size:23px">{{ ov.arrived_24h ?? 0 }} / {{ ov.displayed_24h ?? 0 }} / {{ ov.clicked_24h ?? 0 }}</div>
+        <div class="muted stat-note">到达率 {{ (ov.arrival_rate || 0).toFixed(1) }}%</div>
       </div>
-      <div class="card">
-        <div class="stat-label">WS 实时端到端延迟</div>
-        <div class="stat-val" style="font-size:24px">{{ ov.avg_latency_ms ?? 0 }} <span style="font-size:14px">ms</span></div>
-        <div class="muted mt8">P95：{{ ov.p95_latency_ms ?? 0 }} ms（仅 WS 直达）</div>
+      <div class="card stat-card accent-amber">
+        <div class="stat-label">实时推送延迟</div>
+        <div class="stat-val" style="font-size:26px">{{ ov.avg_latency_ms ?? 0 }} <span style="font-size:14px;font-weight:500">ms</span></div>
+        <div class="muted stat-note">P95 延迟 {{ ov.p95_latency_ms ?? 0 }} ms</div>
       </div>
     </div>
 
@@ -112,7 +112,7 @@ function sourceLabel(m) {
 
 async function loadGroups() {
   try {
-    const res = await api('/admin/api/groups')
+    const res = await api('/admin/api/groups?page_size=500')
     groups.value = res.items || []
     if (!groupIds.value.length && groups.value.length) {
       const def = groups.value.find(g => g.is_default) || groups.value[0]
@@ -170,3 +170,12 @@ onUnmounted(() => {
   window.removeEventListener('push-admin-sse', onSSE)
 })
 </script>
+
+<style scoped>
+.stat-card { position: relative; overflow: hidden; border-left: 4px solid transparent; margin-bottom: 16px; }
+.stat-card.accent-green { border-left-color: #16a34a; }
+.stat-card.accent-blue { border-left-color: #2563eb; }
+.stat-card.accent-purple { border-left-color: #7c3aed; }
+.stat-card.accent-amber { border-left-color: #d97706; }
+.stat-note { margin-top: 8px; font-size: 12px; }
+</style>

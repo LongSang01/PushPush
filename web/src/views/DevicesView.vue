@@ -26,14 +26,14 @@
 
     <div class="card">
       <h3>
-        <span>接收设备（Android App）</span>
+        <span>接收设备（Android App，共 {{ total }} 台）</span>
         <button class="btn primary" @click="openPairing">+ 添加设备（扫码配对）</button>
       </h3>
       <div class="row mb12" style="justify-content:space-between">
         <div class="muted">积压数 = 当前设备所属分组内尚未确认的消息数，积压为 0 说明设备已收齐本组全部消息。</div>
         <div class="row">
           <span class="muted">按分组筛选：</span>
-          <select v-model.number="groupFilter" style="width:170px" @change="load">
+          <select v-model.number="groupFilter" style="width:170px" @change="search">
             <option :value="0">全部分组</option>
             <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
           </select>
@@ -56,8 +56,8 @@
               <td><span class="badge" :class="d.backlog > 0 ? 'amber' : 'green'">{{ d.backlog }}</span></td>
               <td><span class="badge" :class="d.enabled ? 'blue' : 'red'">{{ d.enabled ? '启用' : '禁用' }}</span></td>
               <td class="muted">{{ d.last_seen_at ? fmtTime(d.last_seen_at) : '—' }}</td>
-              <td>
-                <div class="actions">
+              <td style="white-space:nowrap;min-width:200px">
+                <div class="actions" style="flex-wrap:nowrap">
                   <button class="btn sm" @click="renameDevice(d)">改名</button>
                   <button class="btn sm" @click="toggleDevice(d)">{{ d.enabled ? '禁用' : '启用' }}</button>
                   <button class="btn sm danger" @click="removeDevice(d)">解绑</button>
@@ -68,6 +68,7 @@
           </tbody>
         </table>
       </div>
+      <Pager :total="total" :page="page" :page-size="20" @change="onPageChange" />
     </div>
 
     <!-- 配对弹窗 -->
@@ -142,8 +143,11 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api, toast, fmtTime, copyText, utf8Bytes } from '../api.js'
 import QrCanvas from '../QrCanvas.vue'
+import Pager from '../Pager.vue'
 
 const items = ref([])
+const total = ref(0)
+const page = ref(1)
 const groups = ref([])
 const groupFilter = ref(0)
 const newGroupName = ref('')
@@ -159,23 +163,35 @@ const defaultGroup = computed(() => groups.value.find(g => g.is_default) || grou
 let loadSeq = 0
 async function loadGroups() {
   try {
-    const res = await api('/admin/api/groups')
+    const res = await api('/admin/api/groups?page_size=500')
     groups.value = res.items || []
   } catch (e) { toast(e.message, 'error') }
 }
 async function load() {
   const seq = ++loadSeq
+  const reqPage = page.value
+  const reqGroup = groupFilter.value
   try {
-    const suffix = groupFilter.value > 0 ? `?group_id=${groupFilter.value}` : ''
-    const res = await api('/admin/api/devices' + suffix)
-    if (seq !== loadSeq) return
-    items.value = res.items || []
+    const params = new URLSearchParams({ page: String(reqPage), page_size: '20' })
+    if (reqGroup > 0) params.set('group_id', String(reqGroup))
+    const res = await api('/admin/api/devices?' + params.toString())
+    if (seq !== loadSeq || reqPage !== page.value || reqGroup !== groupFilter.value) return
+    const list = res.items || []
+    const t = res.total || 0
+    total.value = t
+    if (!list.length && reqPage > 1) {
+      page.value = Math.max(1, Math.ceil(t / 20))
+      return load()
+    }
+    items.value = list
   } catch (e) { if (seq === loadSeq) toast(e.message, 'error') }
 }
+function onPageChange(p) { page.value = p; load() }
+function search() { page.value = 1; load() }
 function reloadAll() { loadGroups(); load() }
 function filterByGroup(id) {
   groupFilter.value = groupFilter.value === id ? 0 : id
-  load()
+  search()
 }
 
 async function createGroup() {

@@ -15,10 +15,12 @@ type CertReloader struct {
 	certFile string
 	keyFile  string
 
-	mu      sync.Mutex
-	cert    *tls.Certificate
-	certMod time.Time
-	keyMod  time.Time
+	mu       sync.Mutex
+	cert     *tls.Certificate
+	certMod  time.Time
+	keyMod   time.Time
+	certSize int64
+	keySize  int64
 }
 
 func NewCertReloader(certFile, keyFile string) *CertReloader {
@@ -42,19 +44,22 @@ func (r *CertReloader) loadInternal(force, keepOldOnError bool) (*tls.Certificat
 		}
 		return nil, errors.New("证书或私钥文件不可访问")
 	}
-	if !force && r.cert != nil && ci.ModTime().Equal(r.certMod) && ki.ModTime().Equal(r.keyMod) {
+	if !force && r.cert != nil && ci.ModTime().Equal(r.certMod) && ki.ModTime().Equal(r.keyMod) &&
+		ci.Size() == r.certSize && ki.Size() == r.keySize {
 		return r.cert, nil
 	}
 	c, err := tls.LoadX509KeyPair(r.certFile, r.keyFile)
 	if err != nil {
 		if keepOldOnError && r.cert != nil {
-			return r.cert, nil // 文件正在替换写入中时沿用旧证书
+			return r.cert, nil
 		}
 		return nil, err
 	}
 	r.cert = &c
 	r.certMod = ci.ModTime()
 	r.keyMod = ki.ModTime()
+	r.certSize = ci.Size()
+	r.keySize = ki.Size()
 	return r.cert, nil
 }
 
@@ -63,7 +68,6 @@ func (r *CertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, e
 }
 
 func (r *CertReloader) Reload() error {
-	// 手动重载强制绕过 mtime 缓存；失败时保留旧证书与旧 mtime，由下一次 GetCertificate 自动重试
 	_, err := r.loadInternal(true, false)
 	return err
 }

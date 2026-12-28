@@ -8,17 +8,16 @@ const (
 )
 
 type Message struct {
-	Seq         int64  `json:"seq"`
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	Priority    int    `json:"priority"`
-	Tag         string `json:"tag"`
-	ClickURL    string `json:"click_url"`
-	CreatedAt   int64  `json:"created_at"`
-	APIKeyID    int64  `json:"api_key_id"`
-	KeyLabel    string `json:"key_label,omitempty"`
-	AcquiredVia int    `json:"-"`
+	Seq       int64  `json:"seq"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Priority  int    `json:"priority"`
+	Tag       string `json:"tag"`
+	ClickURL  string `json:"click_url"`
+	CreatedAt int64  `json:"created_at"`
+	APIKeyID  int64  `json:"api_key_id"`
+	KeyLabel  string `json:"key_label,omitempty"`
 }
 
 type APIKeyRecord struct {

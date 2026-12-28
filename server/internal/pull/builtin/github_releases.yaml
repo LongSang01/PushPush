@@ -1,0 +1,64 @@
+# GitHub Releases 源模板
+# 可用 params：
+#   owner    仓库所有者（如 cli）
+#   repo     仓库名（如 cli）
+#   api_base 可选，默认 https://api.github.com（GitHub Enterprise 可改为自建地址）
+# 可选 auth_token：GitHub Personal Access Token（带 token 后限额大幅提升）
+version: 1
+name: GitHub Releases
+type: http
+
+request:
+  method: GET
+  url: "{{ params.api_base | default('https://api.github.com') }}/repos/{{ params.owner | urlencode }}/{{ params.repo | urlencode }}/releases/latest"
+  headers:
+    Accept: "application/vnd.github+json"
+    User-Agent: "PushPush-Pull/1.0"
+    Authorization: "Bearer {{ auth_token }}"
+  timeout_seconds: 10
+
+match:
+  status: [200]
+
+extract:
+  version:
+    json: "tag_name"
+  release_name:
+    json: "name"
+  url:
+    json: "html_url"
+  notes:
+    json: "body"
+    max_bytes: 1500
+
+compare:
+  mode: change
+
+output:
+  title: "{{ params.owner }}/{{ params.repo }} 有新版本 {{ version }}"
+  body: "{{ release_name }}\n\n{{ notes }}"
+  click_url: "{{ url }}"
+  priority: 3
+  tag: "gh-{{ params.repo }}"
+
+# 拉取分组默认预算：首次自动创建名为 GitHub 的分组时作为初始值；之后可在「拉取分组」里随时修改
+rate_group:
+  name: "GitHub"
+  per_minute: 15
+  per_hour: 45
+  concurrency: 2
+
+# 限流检测：命中任一条件即触发组级冷却，组内所有任务共享冷却直到配额恢复
+rate_limit:
+  when:
+    - status: [429]
+    - status: [403]
+      headers:
+        X-RateLimit-Remaining: "0"
+    - headers:
+        X-RateLimit-Remaining: "0"
+      json:
+        message: "*rate limit*"
+  retry_after_header: "Retry-After"
+  reset_at_header: "X-RateLimit-Reset"
+  default_cooldown: "15m"

@@ -21,11 +21,7 @@ import java.util.LinkedHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * 保活兜底（事件驱动与低频系统调度结合，避免常驻轮询耗电）：
- * - 平时只靠系统统一调度的低频巡检与网络约束唤醒，不持锁、不轮询；
- * - 开启“通知保活”时：发现前台服务未存活或 WSS 掉线则拉起前台服务并触发重连；
- * - 关闭“通知保活”时：优先拉起普通后台服务；若后台受限无法拉起普通服务，Worker 本进程直接做一次
- *   HTTP 补拉与 ACK 上报并发通知，确保无通知保活下消息最迟在一个巡检周期内送达，绝不丢消息。
+ * 低频巡检兜底：服务或连接掉线时拉活重连；非前台保活模式下若服务仍不在线，由 Worker 直接补拉与上报 ACK。
  */
 class KeepAliveWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
@@ -44,7 +40,6 @@ class KeepAliveWorker(appContext: Context, params: WorkerParameters) : Coroutine
             val needRevive = svc == null || !SubscriberService.isOnline
             if (!needRevive) return Result.success()
 
-            Log.i("PushPush", "keepalive check: service=${svc != null} online=${SubscriberService.isOnline} fg=${store.isFgKeepAlive()}")
             if (svc == null) {
                 SubscriberService.start(applicationContext)
             } else {
@@ -73,11 +68,7 @@ class KeepAliveWorker(appContext: Context, params: WorkerParameters) : Coroutine
         }
     }
 
-    /**
-     * 在服务进程被系统限制无法后台运行时，由 Worker 自身完成一轮轻量同步与暂存 ACK 上报。
-     * 与 SubscriberService.triggerSyncAndFlush 对齐：游标读全 outbox、flags 按位合并、
-     * 上报前先落盘 outbox、成功后删除对应批次，避免游标推进后 Worker 中断或上报失败导致 ACK 永久丢失。
-     */
+    /** 在后台受限时由 Worker 进程完成一轮 HTTP 同步与本地暂存 ACK 上报。 */
     private fun performStandaloneSync(store: TokenStore): Boolean {
         val server = store.getServerUrl()?.trimEnd('/') ?: return true
         val token = store.getToken() ?: return true
@@ -150,7 +141,6 @@ class KeepAliveWorker(appContext: Context, params: WorkerParameters) : Coroutine
                     index += batch.size
                 }
             }
-            Log.i("PushPush", "worker standalone sync finished, merged=${merged.size}, syncOk=$syncOk, ackOk=$ackOk")
             return authFailed || (syncOk && ackOk)
         } catch (e: Exception) {
             Log.w("PushPush", "worker standalone sync error: ${e.javaClass.simpleName}: ${e.message}")

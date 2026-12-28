@@ -86,8 +86,9 @@ func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "hash_error", "密码加密失败")
 		return
 	}
+	uid := s.st.NextID()
 	s.st.WriteMu.Lock()
-	res, err := s.st.DB.Exec(`INSERT INTO admin_users(username,password_hash,created_at) VALUES(?,?,?)`, username, ph, time.Now().UnixMilli())
+	_, err = s.st.DB.Exec(`INSERT INTO admin_users(id,username,password_hash,created_at) VALUES(?,?,?,?)`, uid, username, ph, time.Now().UnixMilli())
 	s.st.WriteMu.Unlock()
 	if err != nil {
 		if isUniqueConstraintErr(err) {
@@ -97,7 +98,6 @@ func (s *Server) handleAdminSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	uid, _ := res.LastInsertId()
 	s.setupCodeHash = ""
 	_ = os.Remove(filepath.Join(s.cfg.DataDir, "initial_setup_code"))
 	s.st.Audit("admin_setup", ip, "完成初始管理员创建: "+username)
@@ -297,16 +297,49 @@ func (s *Server) computeMsgCounts(msgs []*Message) []MsgWithCounts {
 	return out
 }
 
+type pageQuery struct {
+	Page     int
+	PageSize int
+	Limit    int
+	Offset   int
+}
+
+func parsePageQuery(r *http.Request, defaultSize, maxSize int) pageQuery {
+	q := r.URL.Query()
+	size := security.ParseIntDefault(q.Get("page_size"), 0)
+	if size <= 0 {
+		size = security.ParseIntDefault(q.Get("limit"), 0)
+	}
+	if size <= 0 {
+		size = defaultSize
+	}
+	if size > maxSize {
+		size = maxSize
+	}
+	page := security.ParseIntDefault(q.Get("page"), 0)
+	if page < 1 {
+		off := security.ParseIntDefault(q.Get("offset"), 0)
+		if off > 0 {
+			page = off/size + 1
+		} else {
+			page = 1
+		}
+	}
+	maxPage := int(^uint(0)>>1)/size - 1
+	if page > maxPage {
+		page = maxPage
+	}
+	return pageQuery{Page: page, PageSize: size, Limit: size, Offset: (page - 1) * size}
+}
+
+func (pq pageQuery) resp(items any, total int) map[string]any {
+	return map[string]any{"items": items, "total": total, "page": pq.Page, "page_size": pq.PageSize}
+}
+
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit := security.ParseIntDefault(q.Get("limit"), 20)
-	if limit < 1 || limit > 100 {
-		limit = 20
-	}
-	offset := security.ParseIntDefault(q.Get("offset"), 0)
-	if offset < 0 {
-		offset = 0
-	}
+	pq := parsePageQuery(r, 20, 100)
+	limit, offset := pq.Limit, pq.Offset
 	tag := strings.TrimSpace(q.Get("tag"))
 	groupID := security.ParseIntDefault(q.Get("group_id"), 0)
 
@@ -330,9 +363,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	msgs := s.scanMessages(r2)
 	r2.Close()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"total": total, "items": s.computeMsgCounts(msgs),
-	})
+	writeJSON(w, http.StatusOK, pq.resp(s.computeMsgCounts(msgs), total))
 }
 
 type DeviceDeliveryView struct {
@@ -457,7 +488,10 @@ func mGroupIDsOf(ids []int64) []int64 {
 }
 
 func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.DB.Query(`SELECT id,prefix,label,enabled,rate_limit,burst,daily_limit,ip_allowlist,last_used_at,created_at FROM api_keys ORDER BY id DESC`)
+	pq := parsePageQuery(r, 20, 500)
+	var total int
+	_ = s.st.DB.QueryRow(`SELECT COUNT(*) FROM api_keys`).Scan(&total)
+	rows, err := s.st.DB.Query(`SELECT id,prefix,label,enabled,rate_limit,burst,daily_limit,ip_allowlist,last_used_at,created_at FROM api_keys ORDER BY id DESC LIMIT ? OFFSET ?`, pq.Limit, pq.Offset)
 	out := []APIKeyRecord{}
 	if err == nil {
 		for rows.Next() {
@@ -471,7 +505,7 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 	}
 	s.attachKeyGroups(out)
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, pq.resp(out, total))
 }
 
 func validateKeyParams(k *APIKeyRecord) error {
@@ -532,10 +566,10 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error", "创建失败")
 		return
 	}
-	res, err := tx.Exec(`INSERT INTO api_keys(prefix,secret_hash,label,enabled,rate_limit,burst,daily_limit,ip_allowlist,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		prefix, hash, k.Label, enabled, k.RateLimit, k.Burst, k.DailyLimit, k.IPAllowlist, now)
+	k.ID = s.st.NextID()
+	_, err := tx.Exec(`INSERT INTO api_keys(id,prefix,secret_hash,label,enabled,rate_limit,burst,daily_limit,ip_allowlist,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		k.ID, prefix, hash, k.Label, enabled, k.RateLimit, k.Burst, k.DailyLimit, k.IPAllowlist, now)
 	if err == nil {
-		k.ID, _ = res.LastInsertId()
 		for _, gid := range groups {
 			if _, err = tx.Exec(`INSERT INTO api_key_groups(api_key_id, group_id) VALUES(?,?)`, k.ID, gid); err != nil {
 				break
@@ -652,15 +686,19 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	pq := parsePageQuery(r, 20, 500)
 	filterGroup := security.ParseIntDefault(r.URL.Query().Get("group_id"), 0)
-	query := `SELECT d.id,d.name,d.group_id,COALESCE(g.name,''),d.enabled,d.last_ack_seq,d.last_seen_at,d.created_at
-		FROM devices d LEFT JOIN device_groups g ON g.id=d.group_id`
+	where := ` FROM devices d LEFT JOIN device_groups g ON g.id=d.group_id`
 	var qargs []any
 	if filterGroup > 0 {
-		query += ` WHERE d.group_id=?`
+		where += ` WHERE d.group_id=?`
 		qargs = append(qargs, filterGroup)
 	}
-	query += ` ORDER BY d.id ASC`
+	var total int
+	_ = s.st.DB.QueryRow(`SELECT COUNT(*)`+where, qargs...).Scan(&total)
+	query := `SELECT d.id,d.name,d.group_id,COALESCE(g.name,''),d.enabled,d.last_ack_seq,d.last_seen_at,d.created_at` +
+		where + ` ORDER BY d.id ASC LIMIT ? OFFSET ?`
+	qargs = append(qargs, pq.Limit, pq.Offset)
 	rows, err := s.st.DB.Query(query, qargs...)
 	out := []DeviceRecord{}
 	if err == nil {
@@ -679,7 +717,9 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "latest_seq": s.stats.MaxSeq()})
+	resp := pq.resp(out, total)
+	resp["latest_seq"] = s.stats.MaxSeq()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleNewPairing(w http.ResponseWriter, r *http.Request) {
@@ -1014,8 +1054,9 @@ func (s *Server) handleCertReload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuditList(w http.ResponseWriter, r *http.Request) {
-	limit := security.ParseIntDefault(r.URL.Query().Get("limit"), 200)
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.st.ListAudit(limit)})
+	pq := parsePageQuery(r, 20, 500)
+	total := s.st.CountAudit()
+	writeJSON(w, http.StatusOK, pq.resp(s.st.ListAuditPage(pq.Limit, pq.Offset), total))
 }
 
 func toJSON(v any) string {

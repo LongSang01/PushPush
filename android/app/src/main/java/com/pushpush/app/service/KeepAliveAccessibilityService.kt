@@ -17,10 +17,8 @@ import android.widget.FrameLayout
 import com.pushpush.app.data.TokenStore
 
 /**
- * 无障碍保活（最小权限：不读取窗口内容、不模拟手势）：
- * 1) 无障碍服务被系统绑定后，宿主进程获得高于普通后台服务的存活优先级；
- * 2) 窗口使用 TYPE_ACCESSIBILITY_OVERLAY 类型挂载 1x1 透明 View，不需要 SYSTEM_ALERT_WINDOW 权限，
- *    也不会触发普通悬浮窗（TYPE_APPLICATION_OVERLAY）对应的系统常驻提醒 AlertWindowNotification。
+ * 可选的无障碍保活：利用服务绑定优先级与 1x1 透明 TYPE_ACCESSIBILITY_OVERLAY 窗口辅助进程保活，
+ * 不需要 SYSTEM_ALERT_WINDOW 权限。
  */
 class KeepAliveAccessibilityService : AccessibilityService() {
 
@@ -38,7 +36,6 @@ class KeepAliveAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 纯保活用途，不消费任何界面事件
     }
 
     override fun onInterrupt() = Unit

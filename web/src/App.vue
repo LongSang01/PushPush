@@ -3,10 +3,13 @@
     <!-- 首次初始化向导 -->
     <div v-if="needsSetup" class="auth-wrap">
       <div class="auth-card">
+        <div class="auth-logo">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+        </div>
         <h1>初始化 PushPush</h1>
         <p class="sub">
-          首次使用请设置管理员账号。一次性初始化码已打印在服务启动日志（journalctl）中，或保存在服务器
-          data/initial_setup_code 文件内。
+          设置管理员账号即可开始使用。初始化码见服务启动日志（journalctl），或服务器上的
+          <span class="mono">data/initial_setup_code</span> 文件。
         </p>
         <form @submit.prevent="submitSetup">
           <label class="field"
@@ -47,8 +50,11 @@
     <!-- 登录页 -->
     <div v-else-if="!loggedIn && !booting" class="auth-wrap">
       <div class="auth-card">
+        <div class="auth-logo">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+        </div>
         <h1>PushPush 管理后台</h1>
-        <p class="sub">请使用管理员账号登录。连续失败会触发临时锁定保护。</p>
+        <p class="sub">输入管理员账号和密码，管理消息推送与版本订阅</p>
         <form @submit.prevent="submitLogin">
           <label class="field"
             ><span>用户名</span
@@ -83,26 +89,38 @@
     <!-- 后台主体 -->
     <div v-else-if="loggedIn" class="layout">
       <aside class="sidebar">
-        <div class="brand">PushPush 控制台</div>
-        <div
-          v-for="t in tabs"
-          :key="t.key"
-          class="nav-item"
-          :class="{ active: tab === t.key }"
-          @click="tab = t.key"
-        >
-          {{ t.label }}
+        <div class="brand">
+          <span class="brand-mark">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          </span>
+          <span class="brand-text">PushPush<small>消息推送控制台</small></span>
         </div>
+        <nav class="nav-list">
+          <div
+            v-for="t in tabs"
+            :key="t.key"
+            class="nav-item"
+            :class="{ active: tab === t.key }"
+            :title="t.label"
+            @click="tab = t.key"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path :d="t.icon"/></svg>
+            <span class="nav-label">{{ t.label }}</span>
+          </div>
+        </nav>
         <div class="sidebar-foot">PushPush v1.0</div>
       </aside>
       <div class="main">
         <header class="topbar">
-          <h2>{{ currentTitle }}</h2>
-          <div class="row">
+          <div class="page-head">
+            <h2>{{ currentTitle }}</h2>
+            <p class="page-sub">{{ currentDesc }}</p>
+          </div>
+          <div class="row topbar-right">
             <span class="badge" :class="sseConnected ? 'green' : ''">{{
               sseConnected ? "● 实时通道已连接" : "○ 实时通道未连接"
             }}</span>
-            <span class="muted">{{ state.username }}</span>
+            <span class="user-chip">{{ state.username }}</span>
             <button class="btn sm" @click="logout">退出登录</button>
           </div>
         </header>
@@ -114,6 +132,7 @@
           <Messages v-else-if="tab === 'messages'" />
           <KeysView v-else-if="tab === 'keys'" />
           <DevicesView v-else-if="tab === 'devices'" />
+          <PullView v-else-if="tab === 'pull'" />
           <SettingsView v-else-if="tab === 'settings'" />
         </main>
       </div>
@@ -132,7 +151,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, onMounted, onUnmounted, watchEffect } from "vue";
 import {
   api,
   apiUrl,
@@ -145,14 +164,52 @@ import Dashboard from "./views/Dashboard.vue";
 import Messages from "./views/Messages.vue";
 import KeysView from "./views/KeysView.vue";
 import DevicesView from "./views/DevicesView.vue";
+import PullView from "./views/PullView.vue";
 import SettingsView from "./views/SettingsView.vue";
 
 const tabs = [
-  { key: "dashboard", label: "仪表盘", title: "仪表盘" },
-  { key: "messages", label: "消息记录", title: "消息记录与投递详情" },
-  { key: "keys", label: "API Key", title: "发送 API Key 管理" },
-  { key: "devices", label: "设备管理", title: "接收设备管理" },
-  { key: "settings", label: "系统设置", title: "系统设置与审计" },
+  {
+    key: "dashboard",
+    label: "概览",
+    title: "运行概览",
+    desc: "查看设备在线情况、消息到达率和服务器运行状态",
+    icon: "M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z",
+  },
+  {
+    key: "messages",
+    label: "消息记录",
+    title: "消息记录",
+    desc: "查看推送历史和每台设备的到达情况，也可手动发送测试消息",
+    icon: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 8h8M8 12h5",
+  },
+  {
+    key: "keys",
+    label: "API Key",
+    title: "API Key 管理",
+    desc: "创建和管理用于程序推送的密钥，设置发送速率和目标分组",
+    icon: "M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4",
+  },
+  {
+    key: "devices",
+    label: "设备管理",
+    title: "设备与分组",
+    desc: "扫码添加手机接收端、按分组管理设备并查看消息积压",
+    icon: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
+  },
+  {
+    key: "pull",
+    label: "拉取订阅",
+    title: "拉取订阅",
+    desc: "定时检查软件是否有新版本，发现更新时自动推送到手机",
+    icon: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
+  },
+  {
+    key: "settings",
+    label: "系统设置",
+    title: "系统设置",
+    desc: "调整全局发送参数、证书和密码安全，查看后台操作日志",
+    icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+  },
 ];
 
 const booting = ref(true);
@@ -166,9 +223,13 @@ const showTotp = ref(false);
 const setupForm = ref({ code: "", username: "admin", password: "" });
 const loginForm = ref({ username: "", password: "", totp_code: "" });
 
-const currentTitle = computed(
-  () => tabs.find((t) => t.key === tab.value)?.title || "",
-);
+const currentTab = computed(() => tabs.find((t) => t.key === tab.value) || tabs[0]);
+const currentTitle = computed(() => currentTab.value.title);
+const currentDesc = computed(() => currentTab.value.desc);
+
+watchEffect(() => {
+  document.title = loggedIn.value ? `${currentTitle.value} · PushPush` : "PushPush 管理后台";
+});
 
 let es = null;
 let sseReconnectTimer = null;
@@ -195,7 +256,6 @@ function scheduleSSEReconnect(gen) {
       state.username = s.username || state.username;
       connectSSE();
     } catch (_) {
-      // 401 已由 api.js 触发 unauthorizedHandler 清理状态；429/网络错误继续退避重试
       if (loggedIn.value && gen === sseGeneration) scheduleSSEReconnect(gen);
     }
   }, delay);
@@ -328,7 +388,6 @@ async function logout() {
         return;
       }
     }
-    // 401 已由 api.js 触发 unauthorizedHandler 清理；这里幂等兜底
     if (err.status === 401) {
       clearSessionState();
       return;

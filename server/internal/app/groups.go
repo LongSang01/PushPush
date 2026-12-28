@@ -79,6 +79,41 @@ func (s *Server) messageTargetsGroup(seq, groupID int64) bool {
 	return s.st.DB.QueryRow(`SELECT 1 FROM message_groups WHERE message_seq=? AND group_id=?`, seq, groupID).Scan(&one) == nil
 }
 
+func (s *Server) messageSeqsForGroup(seqs []int64, groupID int64) map[int64]bool {
+	out := make(map[int64]bool)
+	seen := make(map[int64]bool, len(seqs))
+	uniq := make([]int64, 0, len(seqs))
+	for _, seq := range seqs {
+		if seq <= 0 || seen[seq] {
+			continue
+		}
+		seen[seq] = true
+		uniq = append(uniq, seq)
+	}
+	for start := 0; start < len(uniq); start += 300 {
+		part := uniq[start:min(start+300, len(uniq))]
+		ph := make([]string, len(part))
+		args := make([]any, 0, len(part)+1)
+		args = append(args, groupID)
+		for i, seq := range part {
+			ph[i] = "?"
+			args = append(args, seq)
+		}
+		rows, err := s.st.DB.Query(`SELECT message_seq FROM message_groups WHERE group_id=? AND message_seq IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var ms int64
+			if rows.Scan(&ms) == nil {
+				out[ms] = true
+			}
+		}
+		rows.Close()
+	}
+	return out
+}
+
 func (s *Server) targetDevicesCount(groupIDs []int64) int64 {
 	clean, err := s.validateGroupIDs(groupIDs)
 	if err != nil {
@@ -93,21 +128,6 @@ func (s *Server) targetDevicesCount(groupIDs []int64) int64 {
 	var n int64
 	_ = s.st.DB.QueryRow(`SELECT COUNT(*) FROM devices WHERE enabled=1 AND group_id IN (`+strings.Join(ph, ",")+`)`, args...).Scan(&n)
 	return n
-}
-
-func (s *Server) keyGroupIDs(keyID int64) []int64 {
-	out := []int64{}
-	rows, err := s.st.DB.Query(`SELECT group_id FROM api_key_groups WHERE api_key_id=? ORDER BY group_id`, keyID)
-	if err == nil {
-		for rows.Next() {
-			var g int64
-			if rows.Scan(&g) == nil {
-				out = append(out, g)
-			}
-		}
-		rows.Close()
-	}
-	return out
 }
 
 func (s *Server) attachKeyGroups(keys []APIKeyRecord) {
@@ -174,7 +194,10 @@ func validGroupName(name string) bool {
 }
 
 func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.st.DB.Query(`SELECT id, name, is_default, created_at FROM device_groups ORDER BY is_default DESC, id ASC`)
+	pq := parsePageQuery(r, 20, 500)
+	var total int
+	_ = s.st.DB.QueryRow(`SELECT COUNT(*) FROM device_groups`).Scan(&total)
+	rows, err := s.st.DB.Query(`SELECT id, name, is_default, created_at FROM device_groups ORDER BY is_default DESC, id ASC LIMIT ? OFFSET ?`, pq.Limit, pq.Offset)
 	groups := []DeviceGroup{}
 	if err == nil {
 		for rows.Next() {
@@ -219,7 +242,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 		groups[i].OnlineCount = online[gid]
 		groups[i].KeyCount = keyCounts[gid]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": groups})
+	writeJSON(w, http.StatusOK, pq.resp(groups, total))
 }
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
@@ -241,8 +264,9 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UnixMilli()
+	id := s.st.NextID()
 	s.st.WriteMu.Lock()
-	res, err := s.st.DB.Exec(`INSERT INTO device_groups(name, is_default, created_at) VALUES(?, 0, ?)`, name, now)
+	_, err := s.st.DB.Exec(`INSERT INTO device_groups(id, name, is_default, created_at) VALUES(?, ?, 0, ?)`, id, name, now)
 	s.st.WriteMu.Unlock()
 	if err != nil {
 		if isUniqueConstraintErr(err) {
@@ -252,7 +276,6 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	id, _ := res.LastInsertId()
 	s.st.Audit("group_create", reqIP(r), fmt.Sprintf("创建分组 #%d (%s)", id, name))
 	s.sse.Broadcast("device", map[string]any{"event": "group"})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": name, "is_default": false, "created_at": now})

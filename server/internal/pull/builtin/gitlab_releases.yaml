@@ -1,0 +1,50 @@
+# GitLab Releases 源模板
+# 可用 params：
+#   project  项目路径（如 gitlab-org/gitlab）或项目数字 ID
+#   api_base 可选，默认 https://gitlab.com（自托管 GitLab 填实例根地址）
+# 可选 auth_token：GitLab Personal Access Token（作为 PRIVATE-TOKEN 发送）
+version: 1
+name: GitLab Releases
+type: http
+
+request:
+  method: GET
+  url: "{{ params.api_base | default('https://gitlab.com') }}/api/v4/projects/{{ params.project | urlencode }}/releases/permalink/latest"
+  headers:
+    User-Agent: "PushPush-Pull/1.0"
+    PRIVATE-TOKEN: "{{ auth_token }}"
+  timeout_seconds: 10
+
+match:
+  status: [200]
+
+extract:
+  version:
+    json: "tag_name"
+  release_name:
+    json: "name"
+  notes:
+    json: "description"
+    max_bytes: 1500
+
+compare:
+  mode: change
+
+output:
+  title: "GitLab {{ params.project }} 有新版本 {{ version }}"
+  body: "{{ release_name }}\n\n{{ notes }}"
+  click_url: "{{ params.api_base | default('https://gitlab.com') }}/{{ params.project }}/-/releases/{{ version | urlencode }}"
+  priority: 3
+  tag: "gl-{{ params.project }}"
+
+rate_group:
+  name: "GitLab"
+  per_minute: 30
+  per_hour: 0
+  concurrency: 2
+
+rate_limit:
+  when:
+    - status: [429]
+  retry_after_header: "Retry-After"
+  default_cooldown: "10m"

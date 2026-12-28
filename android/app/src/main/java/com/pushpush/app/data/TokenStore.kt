@@ -12,10 +12,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * 使用 Android Keystore 硬件支持的 AES-256-GCM 加密存储设备 Token，
- * 数据库与备份中均不落明文（allowBackup=false 已同步关闭备份）。
- */
+/** 使用 Android Keystore AES-256-GCM 加密存储设备 Token。 */
 class TokenStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("secure_prefs", Context.MODE_PRIVATE)
@@ -25,7 +22,6 @@ class TokenStore(context: Context) {
     companion object {
         private const val KEY_ALIAS = "pushpush_keystore_v1"
         private const val PREF_TOKEN_ENC = "token_enc"
-        private const val PREF_DEVICE_ID = "device_id"
         private const val PREF_DEVICE_NAME = "device_name"
         private const val PREF_SERVER = "server_url"
         const val PREF_LAST_SEQ = "last_seq"
@@ -78,11 +74,10 @@ class TokenStore(context: Context) {
         }
     }
 
-    fun saveSession(serverUrl: String, token: String, deviceId: Long, name: String) {
+    fun saveSession(serverUrl: String, token: String, name: String) {
         prefs.edit()
             .putString(PREF_TOKEN_ENC, encrypt(token))
             .putString(PREF_SERVER, normalizeServer(serverUrl))
-            .putLong(PREF_DEVICE_ID, deviceId)
             .putString(PREF_DEVICE_NAME, name)
             .apply()
         plain.edit()
@@ -95,7 +90,6 @@ class TokenStore(context: Context) {
 
     fun getServerUrl(): String? = prefs.getString(PREF_SERVER, null)
 
-    fun getDeviceId(): Long = prefs.getLong(PREF_DEVICE_ID, 0L)
     fun getDeviceName(): String = prefs.getString(PREF_DEVICE_NAME, "") ?: ""
 
     fun isBound(): Boolean = !getServerUrl().isNullOrEmpty() && prefs.getString(PREF_TOKEN_ENC, null) != null

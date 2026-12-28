@@ -57,7 +57,7 @@ func NewWSSHub(srv *Server) *WSSHub {
 	h.up = websocket.Upgrader{
 		ReadBufferSize:    1024,
 		WriteBufferSize:   1024,
-		EnableCompression: false, // 关键：禁用压缩字典，避免单连接额外占用大量内存
+		EnableCompression: false, // 禁用压缩字典以控制单连接内存占用
 		HandshakeTimeout:  10 * time.Second,
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
@@ -76,7 +76,6 @@ func NewWSSHub(srv *Server) *WSSHub {
 
 func (h *WSSHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	dev := r.Context().Value(ctxDevice).(*DeviceRecord)
-	// 再次确认设备仍处于启用状态
 	var enabled int
 	if err := h.srv.st.DB.QueryRow(`SELECT enabled FROM devices WHERE id=?`, dev.ID).Scan(&enabled); err != nil || enabled != 1 {
 		writeErr(w, http.StatusUnauthorized, "device_disabled", "设备已被禁用")
@@ -205,6 +204,9 @@ func (c *wsClient) readLoop() {
 		}
 		switch in.Type {
 		case "ack":
+			if !c.hub.srv.auth.allowDevice(c.deviceID) {
+				continue
+			}
 			via := in.Via
 			if via == 0 {
 				via = 1
@@ -213,20 +215,25 @@ func (c *wsClient) readLoop() {
 				c.hub.srv.stats.Record(c.deviceID, in.Seq, in.Flags, via)
 			}
 		case "ack_batch":
+			if !c.hub.srv.auth.allowDevice(c.deviceID) {
+				continue
+			}
 			items := in.Items
 			if len(items) > 500 {
 				items = items[:500]
 			}
-			for _, it := range items {
-				if !c.hub.srv.messageTargetsGroup(it.Seq, c.groupID) {
-					continue
-				}
-				via := it.Via
-				if via == 0 {
-					via = 1
-				}
-				c.hub.srv.stats.Record(c.deviceID, it.Seq, it.Flags, via)
+			seqs := make([]int64, len(items))
+			for i, it := range items {
+				seqs[i] = it.Seq
 			}
+			targets := c.hub.srv.messageSeqsForGroup(seqs, c.groupID)
+			filtered := make([]ackItem, 0, len(items))
+			for _, it := range items {
+				if targets[it.Seq] {
+					filtered = append(filtered, it)
+				}
+			}
+			c.hub.srv.stats.RecordBatch(c.deviceID, filtered)
 		case "ping":
 			b, _ := json.Marshal(map[string]any{"type": "pong", "ts": time.Now().UnixMilli()})
 			select {

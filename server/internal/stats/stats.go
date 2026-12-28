@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,7 +46,6 @@ type StatsEngine struct {
 
 	latMu      sync.Mutex
 	buckets    [288]latBucket // 5 分钟一格，覆盖最近 24 小时
-	bucketIdx  int
 	latSeen    map[deltaKey]int
 	latRing    [32768]deltaKey
 	latRingPos int
@@ -122,33 +122,60 @@ func minNonZero(a, b int64) int64 {
 	return b
 }
 
-// Record 在收到设备 ACK 的当下同步更新内存增量，保证立刻查询统计可见。
-func (e *StatsEngine) Record(deviceID, seq int64, flags, via int) bool {
-	flags &= 0xF
-	if seq <= 0 || seq > e.maxSeq.Load() || seq <= e.minSeq.Load() || flags == 0 {
-		return false
+// RecordBatch 批量记录设备 ACK：一次性查目标 seq 的 created_at，单锁合并增量与延迟采样。
+func (e *StatsEngine) RecordBatch(deviceID int64, items []model.AckItem) (accepted int, maxArrivedSeq int64) {
+	if len(items) == 0 {
+		return 0, 0
 	}
-	if via != 2 {
-		via = 1
+	type pending struct {
+		seq    int64
+		flags  int
+		via    int
+		d      statsDelta
+		latVia bool
 	}
 	now := time.Now().UnixMilli()
-	d := statsDelta{Flags: flags, Via: via}
-	if flags&model.FlagArrived != 0 {
-		d.ArrivedAt = now
+	maxSeq := e.maxSeq.Load()
+	minSeq := e.minSeq.Load()
+	pend := make([]pending, 0, len(items))
+	seen := make(map[int64]bool, len(items))
+	latSeqs := make([]int64, 0, len(items))
+
+	for _, it := range items {
+		flags := it.Flags & 0xF
+		if it.Seq <= 0 || it.Seq > maxSeq || it.Seq <= minSeq || flags == 0 || seen[it.Seq] {
+			continue
+		}
+		seen[it.Seq] = true
+		via := it.Via
+		if via != 2 {
+			via = 1
+		}
+		d := statsDelta{Flags: flags, Via: via}
+		if flags&model.FlagArrived != 0 {
+			d.ArrivedAt = now
+		}
+		if flags&model.FlagDisplayed != 0 {
+			d.DisplayedAt = now
+		}
+		if flags&model.FlagClicked != 0 {
+			d.ClickedAt = now
+		}
+		if flags&model.FlagDismissed != 0 {
+			d.DismissedAt = now
+		}
+		latVia := flags&model.FlagArrived != 0 && via == 1
+		if latVia {
+			latSeqs = append(latSeqs, it.Seq)
+		}
+		pend = append(pend, pending{seq: it.Seq, flags: flags, via: via, d: d, latVia: latVia})
 	}
-	if flags&model.FlagDisplayed != 0 {
-		d.DisplayedAt = now
-	}
-	if flags&model.FlagClicked != 0 {
-		d.ClickedAt = now
-	}
-	if flags&model.FlagDismissed != 0 {
-		d.DismissedAt = now
+	if len(pend) == 0 {
+		return 0, 0
 	}
 
 	e.mu.Lock()
 	if len(e.data) >= e.max && time.Now().After(e.overflowRetryAt) {
-		// 达到内存硬上限：先尝试落盘已有数据；失败则合回并进入冷却，防 DB 故障时每条 ACK 刷失败事务
 		e.overflowRetryAt = time.Now().Add(5 * time.Second)
 		batch := e.drainLocked(2000)
 		e.mu.Unlock()
@@ -157,17 +184,55 @@ func (e *StatsEngine) Record(deviceID, seq int64, flags, via int) bool {
 		}
 		e.mu.Lock()
 	}
-	k := deltaKey{Seq: seq, DeviceID: deviceID}
-	e.data[k] = mergeDelta(e.data[k], d)
-	if (flags&model.FlagArrived) != 0 && seq > e.lastAckByDev[deviceID] {
-		e.lastAckByDev[deviceID] = seq
+	for _, p := range pend {
+		k := deltaKey{Seq: p.seq, DeviceID: deviceID}
+		e.data[k] = mergeDelta(e.data[k], p.d)
+		if (p.flags&model.FlagArrived) != 0 && p.seq > e.lastAckByDev[deviceID] {
+			e.lastAckByDev[deviceID] = p.seq
+		}
+		if (p.flags&model.FlagArrived) != 0 && p.seq > maxArrivedSeq {
+			maxArrivedSeq = p.seq
+		}
 	}
 	dirty := len(e.data)
 	e.mu.Unlock()
 
-	if flags&model.FlagArrived != 0 && via == 1 {
-		// 只统计 WS 实时直达延迟，补拉消息的延迟不污染实时 P95
-		e.recordLatency(deviceID, seq, now)
+	accepted = len(pend)
+	if len(latSeqs) > 0 {
+		createdMap := e.messageCreatedAtMap(latSeqs)
+		e.latMu.Lock()
+		nowSec := time.Now().Unix()
+		slot := nowSec / 300
+		idx := int(slot % 288)
+		if e.buckets[idx].WindowStart != slot*300 {
+			e.buckets[idx] = latBucket{WindowStart: slot * 300}
+		}
+		if e.latSeen == nil {
+			e.latSeen = make(map[deltaKey]int, 32768)
+		}
+		for seq, createdAt := range createdMap {
+			lat := now - createdAt
+			if createdAt == 0 || lat < 0 || lat > 24*3600*1000 {
+				continue
+			}
+			key := deltaKey{Seq: seq, DeviceID: deviceID}
+			if pos, ok := e.latSeen[key]; ok && e.latRing[pos] == key {
+				continue
+			}
+			if old := e.latRing[e.latRingPos]; old.Seq != 0 {
+				delete(e.latSeen, old)
+			}
+			e.latRing[e.latRingPos] = key
+			e.latSeen[key] = e.latRingPos
+			e.latRingPos = (e.latRingPos + 1) % len(e.latRing)
+			if len(e.buckets[idx].Samples) < 1000 {
+				e.buckets[idx].Samples = append(e.buckets[idx].Samples, lat)
+			} else {
+				pos := int(nowSec+deviceID) % 1000
+				e.buckets[idx].Samples[pos] = lat
+			}
+		}
+		e.latMu.Unlock()
 	}
 	if dirty >= 100 {
 		select {
@@ -175,7 +240,38 @@ func (e *StatsEngine) Record(deviceID, seq int64, flags, via int) bool {
 		default:
 		}
 	}
-	return true
+	return accepted, maxArrivedSeq
+}
+
+// Record 记录单条设备 ACK。
+func (e *StatsEngine) Record(deviceID, seq int64, flags, via int) bool {
+	accepted, _ := e.RecordBatch(deviceID, []model.AckItem{{Seq: seq, Flags: flags, Via: via}})
+	return accepted > 0
+}
+
+func (e *StatsEngine) messageCreatedAtMap(seqs []int64) map[int64]int64 {
+	out := make(map[int64]int64, len(seqs))
+	for start := 0; start < len(seqs); start += 300 {
+		part := seqs[start:min(start+300, len(seqs))]
+		ph := make([]string, len(part))
+		args := make([]any, len(part))
+		for i, seq := range part {
+			ph[i] = "?"
+			args[i] = seq
+		}
+		rows, err := e.st.DB.Query(`SELECT seq, created_at FROM messages WHERE seq IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var seq, ca int64
+			if rows.Scan(&seq, &ca) == nil {
+				out[seq] = ca
+			}
+		}
+		rows.Close()
+	}
+	return out
 }
 
 func (e *StatsEngine) DeviceLastAck(deviceID, dbVal int64) int64 {
@@ -185,46 +281,6 @@ func (e *StatsEngine) DeviceLastAck(deviceID, dbVal int64) int64 {
 		return v
 	}
 	return dbVal
-}
-
-func (e *StatsEngine) recordLatency(deviceID, seq, arrivedAt int64) {
-	var createdAt int64
-	if err := e.st.DB.QueryRow(`SELECT created_at FROM messages WHERE seq=?`, seq).Scan(&createdAt); err != nil || createdAt == 0 {
-		return
-	}
-	lat := arrivedAt - createdAt
-	if lat < 0 || lat > 24*3600*1000 {
-		return
-	}
-	nowSec := time.Now().Unix()
-	slot := nowSec / 300
-	e.latMu.Lock()
-	if e.latSeen == nil {
-		e.latSeen = make(map[deltaKey]int, 32768)
-	}
-	key := deltaKey{Seq: seq, DeviceID: deviceID}
-	if pos, ok := e.latSeen[key]; ok && e.latRing[pos] == key {
-		e.latMu.Unlock() // 同一 (deviceID, seq) 只采样一次实时延迟
-		return
-	}
-	if old := e.latRing[e.latRingPos]; old.Seq != 0 {
-		delete(e.latSeen, old)
-	}
-	e.latRing[e.latRingPos] = key
-	e.latSeen[key] = e.latRingPos
-	e.latRingPos = (e.latRingPos + 1) % len(e.latRing)
-	idx := int(slot % 288)
-	if e.buckets[idx].WindowStart != slot*300 {
-		e.buckets[idx] = latBucket{WindowStart: slot * 300}
-	}
-	if len(e.buckets[idx].Samples) < 1000 {
-		e.buckets[idx].Samples = append(e.buckets[idx].Samples, lat)
-	} else {
-		// 固定容量环形覆盖，内存绝不增长
-		pos := int(nowSec+int64(deviceID)) % 1000
-		e.buckets[idx].Samples[pos] = lat
-	}
-	e.latMu.Unlock()
 }
 
 func (e *StatsEngine) drainLocked(maxN int) map[deltaKey]statsDelta {
@@ -317,7 +373,7 @@ func (e *StatsEngine) writeBatch(batch map[deltaKey]statsDelta) error {
 	now := time.Now().UnixMilli()
 	for k, v := range batch {
 		var ca int64
-		// 确保消息仍存在（未过期清理），防孤立统计行
+		// 仅保留仍存在消息的统计行
 		err := tx.QueryRow(`SELECT created_at FROM messages WHERE seq=?`, k.Seq).Scan(&ca)
 		if err != nil {
 			continue
@@ -357,7 +413,7 @@ type DeliveryRow struct {
 }
 
 // OverlayRows 把数据库行与内存增量合并，返回最新的准实时结果。
-// allowedSeq 非 nil 时只允许合并/追加集合内的消息 seq，避免详情查询混入其它消息的内存增量。
+// allowedSeq 非 nil 时仅合并/追加集合内的消息 seq。
 func (e *StatsEngine) OverlayRows(rows []DeliveryRow, allowedSeq map[int64]struct{}) []DeliveryRow {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -413,7 +469,7 @@ func (e *StatsEngine) Overview() OverviewStats {
 
 	since := time.Now().Add(-24 * time.Hour).UnixMilli()
 	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM messages WHERE created_at>=?`, since).Scan(&o.Sent24h)
-	// 按每条消息的目标分组统计启用接收设备数之和，避免跨组消息把预计投递量虚增
+	// 按每条消息的目标分组累加启用接收设备数
 	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM messages m
 		JOIN message_groups mg ON mg.message_seq=m.seq
 		JOIN devices d ON d.group_id=mg.group_id AND d.enabled=1

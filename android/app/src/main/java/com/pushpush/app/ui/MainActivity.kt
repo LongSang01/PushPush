@@ -181,11 +181,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleNotificationIntent(intent: Intent?) {
         intent ?: return
-        // 仅响应本 App 通知发出的专用 action，且标题/正文/跳转链接一律从本地数据库读取，
-        // 防止其他应用向导出的 Activity 注入钓鱼文字、钓鱼链接或伪造点击统计。
         if (intent.action != SubscriberService.ACTION_OPEN_MSG) return
         val nonce = intent.getStringExtra(SubscriberService.EXTRA_INTENT_NONCE)
-        if (nonce == null || nonce != store.getIntentNonce()) return // 非本 App 通知拉起，按普通启动处理
+        if (nonce == null || nonce != store.getIntentNonce()) return
         val seq = intent.getLongExtra("seq", 0L)
         if (seq <= 0) return
         intent.removeExtra("seq")
@@ -193,7 +191,6 @@ class MainActivity : AppCompatActivity() {
 
         executor.execute {
             try {
-                // 先确认消息在本地库存在，再上报点击回执与弹窗
                 val m = db.getMessageBySeq(seq) ?: return@execute
                 val svc = SubscriberService.instance
                 if (svc != null) {
@@ -329,7 +326,6 @@ class MainActivity : AppCompatActivity() {
         if (!s.contains("://")) s = "https://$s"
         val parsed = Uri.parse(s)
         if (parsed.query != null || parsed.fragment != null) return null
-        // release 必须 https；debug 构建允许任意 http:// 便于局域网调试
         if (s.startsWith("http://")) {
             val isDebuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
             if (!isDebuggable) return null
@@ -342,7 +338,7 @@ class MainActivity : AppCompatActivity() {
     private fun doPair(serverRaw: String, code: String, name: String) {
         val server = normalizeServerInput(serverRaw)
         if (server == null) {
-            toast("服务器地址无效：必须使用 https:// 地址（debug 版本允许 http://）")
+            toast("服务器地址无效：必须使用 https:// 地址")
             return
         }
         pairBtn.isEnabled = false
@@ -350,7 +346,7 @@ class MainActivity : AppCompatActivity() {
         executor.execute {
             try {
                 val res = api.pair(server, code, name)
-                store.saveSession(server, res.deviceToken, res.deviceId, res.name)
+                store.saveSession(server, res.deviceToken, res.name)
                 store.setPingIntervalSec(res.pingIntervalSec)
                 store.setPopupPerMin(res.popupPerMin)
                 runOnUiThread {

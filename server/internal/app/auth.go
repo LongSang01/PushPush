@@ -38,6 +38,7 @@ type authManager struct {
 	sessions    map[string]*AdminSession // sha256(token) -> session
 	pairCodes   map[string]pairingEntry  // sha256(code) -> pairing
 	keyBuckets  map[int64]*keyBucket
+	devBuckets  map[int64]*keyBucket
 	totpPending map[string]string // sessionTokenHash -> secret (设置 2FA 临时用)
 }
 
@@ -61,6 +62,7 @@ func newAuthManager(s *Server) *authManager {
 		sessions:    make(map[string]*AdminSession),
 		pairCodes:   make(map[string]pairingEntry),
 		keyBuckets:  make(map[int64]*keyBucket),
+		devBuckets:  make(map[int64]*keyBucket),
 		totpPending: make(map[string]string),
 	}
 }
@@ -119,7 +121,7 @@ func (a *authManager) getSession(r *http.Request) (*AdminSession, string, bool) 
 	return sess, h, true
 }
 
-// sessionActive 检查会话是否存在且未过期，但不刷新 LastSeen（避免 SSE 长连接本身阻止空闲超时）。
+// sessionActive 检查会话是否存在且未过期，不刷新 LastSeen。
 func (a *authManager) sessionActive(h string) bool {
 	if h == "" {
 		return false
@@ -190,7 +192,6 @@ func (s *Server) computeIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	// 只有对端属于 trusted_proxies 时才信任 X-Forwarded-Proto，防直连客户端伪造 https 标记
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
@@ -219,7 +220,6 @@ func (a *authManager) newPairCode() string {
 		}
 	}
 	for len(a.pairCodes) >= 10 {
-		// 仍需腾位时删除最接近过期的有效码，避免随机误删刚生成的配对码
 		var oldestKey string
 		var oldest time.Time
 		first := true
@@ -249,7 +249,7 @@ func (a *authManager) consumePairCode(code string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	v, ok := a.pairCodes[h]
-	delete(a.pairCodes, h) // 无论成功与否，尝试即消耗，防爆破同一个码
+	delete(a.pairCodes, h) // 每次尝试均消耗该配对码
 	if !ok || time.Now().After(v.ExpiresAt) {
 		return false
 	}
@@ -369,7 +369,6 @@ func (s *Server) requireAPIKey(next http.Handler) http.Handler {
 			Scan(&k.ID, &k.Prefix, &k.SecretHash, &k.Label, &enabled, &k.RateLimit, &k.Burst, &k.DailyLimit, &k.IPAllowlist)
 		if err != nil || enabled != 1 || !security.HashEqual(security.HashSecret(tok), k.SecretHash) {
 			if !s.ipAuthLimit.Allow(reqIP(r), 15, time.Minute, time.Minute) {
-				s.ipAuthLimit.RecordFail(reqIP(r), 15, time.Minute, time.Minute)
 				writeErr(w, http.StatusTooManyRequests, "rate_limited", "认证失败次数过多，请稍后再试")
 				return
 			}
@@ -422,6 +421,42 @@ func (s *Server) authenticateDeviceToken(r *http.Request) (*DeviceRecord, error)
 	return &d, nil
 }
 
+// allowDevice 设备级令牌桶（10 次/秒，突发 40），约束 sync/ack/WS 握手的单位时间 DB 负载。
+func (a *authManager) allowDevice(deviceID int64) bool {
+	const rate = 10.0
+	const burst = 40.0
+	now := time.Now()
+	a.mu.Lock()
+	b, ok := a.devBuckets[deviceID]
+	if !ok {
+		if len(a.devBuckets) >= 4096 {
+			a.devBuckets = make(map[int64]*keyBucket)
+		}
+		b = &keyBucket{}
+		a.devBuckets[deviceID] = b
+	}
+	a.mu.Unlock()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rate != rate || b.max != burst {
+		b.rate = rate
+		b.max = burst
+		b.tokens = burst
+		b.lastTime = now
+	}
+	b.tokens += now.Sub(b.lastTime).Seconds() * rate
+	if b.tokens > burst {
+		b.tokens = burst
+	}
+	b.lastTime = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
 func (s *Server) requireDevice(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d, err := s.authenticateDeviceToken(r)
@@ -429,13 +464,17 @@ func (s *Server) requireDevice(next http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, "unauthorized", "无效或已解绑的设备凭证")
 			return
 		}
+		if !s.auth.allowDevice(d.ID) {
+			w.Header().Set("Retry-After", "1")
+			writeErr(w, http.StatusTooManyRequests, "rate_limited", "设备请求过于频繁，请稍后重试")
+			return
+		}
 		ctx := context.WithValue(r.Context(), ctxDevice, d)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-// adminOriginCheck 对管理端写请求校验同源（Sec-Fetch-Site + Origin/Referer），防御 CSRF 与 Login CSRF。
-// 与 requireAdmin 中的 X-CSRF-Token 双重校验；非浏览器客户端不带任何来源头时仍可使用原有会话/CSRF 规则。
+// adminOriginCheck 对管理端写请求校验同源（Sec-Fetch-Site 与 Origin/Referer）。
 func (s *Server) adminOriginCheck(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.adminSecurityHeaders(w, r)
@@ -450,7 +489,6 @@ func (s *Server) adminOriginCheck(next http.Handler) http.Handler {
 		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin == "null" {
-			// 沙箱 iframe 等来源的 Origin 为 null，不可信
 			writeErr(w, http.StatusForbidden, "csrf", "跨站请求被拒绝")
 			return
 		}
@@ -471,7 +509,6 @@ func (s *Server) adminOriginCheck(next http.Handler) http.Handler {
 
 func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 管理接口不走宽 CSP，统一由 adminSecurityHeaders 处理
 		s.adminSecurityHeaders(w, r)
 		sess, sessHash, ok := s.auth.getSession(r)
 		if !ok {

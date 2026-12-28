@@ -79,6 +79,30 @@ trusted_proxies: # 可选：可信反向代理 IP/CIDR，默认可信本机回�
   - "::1"
 # tls_cert: "/path/fullchain.pem" # 可选：与 tls_key 成对配置后启用独立 SSL
 # tls_key: "/path/privkey.pem"
+# pull_allow_private_targets: false # 可选：为 true 时完全绕过定时拉取的 SSRF IP 黑名单（兼容开关）
+# pull_blocked_cidrs:               # 可选：定时拉取 SSRF 黑名单（CIDR 或单个 IP）；不填用下方默认私网黑名单，显式写 [] 表示不拦截
+#   - "0.0.0.0/8"
+#   - "10.0.0.0/8"
+#   - "100.64.0.0/10"
+#   - "127.0.0.0/8"
+#   - "169.254.0.0/16"
+#   - "172.16.0.0/12"
+#   - "192.168.0.0/16"
+#   - "192.0.0.0/24"
+#   - "192.0.2.0/24"
+#   - "192.88.99.0/24"
+#   - "198.18.0.0/15"
+#   - "198.51.100.0/24"
+#   - "203.0.113.0/24"
+#   - "224.0.0.0/4"
+#   - "240.0.0.0/4"
+#   - "::/128"
+#   - "::1/128"
+#   - "100::/64"
+#   - "2001:db8::/32"
+#   - "fc00::/7"
+#   - "fe80::/10"
+#   - "ff00::/8"
 ```
 
 | 字段                   | 默认值                 | 说明                                                    |
@@ -88,8 +112,20 @@ trusted_proxies: # 可选：可信反向代理 IP/CIDR，默认可信本机回�
 | `base_path`            | 空（根路径）           | 子路径挂载前缀，不能为 `/admin`、`/v1` 或 `/healthz`    |
 | `trusted_proxies`      | `["127.0.0.1", "::1"]` | 信任其 `X-Forwarded-For` / `X-Real-IP` 的代理地址或网段 |
 | `tls_cert` / `tls_key` | 空                     | 证书与私钥路径，需成对填写；填写后启用 HTTPS/WSS        |
+| `pull_blocked_cidrs`   | 全部私网/回环/链路本地/CGNAT 等（见上） | 定时拉取 SSRF IP 黑名单，支持 CIDR 或单 IP；修改 `config.yml` 后重启生效；显式写 `[]` 表示不拦截 |
+| `pull_allow_private_targets` | `false`          | 为 `true` 时直接绕过 `pull_blocked_cidrs` 黑名单（开启后请自行约束模板 URL） |
 
 配置文件包含敏感路径与权限要求，建议设置 `chmod 600`。更多示例见 `deploy/config/`。
+
+## 定时拉取订阅（GitHub / GitLab Releases 等）
+
+管理后台左侧「拉取订阅」提供三个子页：
+
+- **订阅任务**：选择源模板并填写参数（如 `owner`、`repo` 或 `project`）、标准 5 段 cron（最小间隔 5 分钟）与时区、鉴权 Token（加密权限隔离存储、接口不回显）、拉取限流分组和目标设备分组。默认首次正式运行只记录版本基线、不推送，之后检测到新版本才推送；支持 ETag / Last-Modified 条件请求（304 不解析、不推送，GitHub 304 不占 API 配额）和 `change` / `semver` 两种版本比较模式。支持立即运行、试运行（不推送）、测试推送与最近 50 条运行历史。
+- **拉取分组（限流）**：多个订阅可归入同一限流分组（如 GitHub 组、GitLab 组），组内共享每分钟令牌桶、每小时滑动窗口、并发上限与限流冷却。冷却截止时间持久化到 SQLite，重启不丢。
+- **源模板（YAML）**：内置 GitHub Releases 与 GitLab Releases 只读模板（可「另存为副本」修改）。模板最简只需 `name` 和 `request.url`（`version` 默认 1、`type` 默认 `http`、`match.status` 默认 `[200]`、`extract` 默认取 `tag_name`、`output.title` 默认自动生成，均可省略）；`request.body` 既支持字符串，也支持直接写 YAML 字典并自动序列化为 JSON POST 请求体。模板最简只需 `name` 和 `request.url`（`version` 默认 1、`type` 默认 `http`、`match.status` 默认 `[200]`、`extract` 默认取 `tag_name`、`output.title` 默认自动生成，均可省略）；`request.body` 既支持字符串，也支持直接写 YAML 字典并自动序列化为 JSON POST 请求体。自定义模板描述 HTTP 请求、成功匹配、字段提取（JSON 路径 / 正则 / 响应头）、消息文案渲染（支持 `trim`、`urlencode`、`default('...')` 过滤器）、`rate_group` 默认预算与 `rate_limit` 限流检测规则（按 HTTP 状态码、响应头通配、JSON 字段特征触发，冷却时长依次取 `Retry-After` 响应头、`X-RateLimit-Reset` 等时间戳响应头或 `default_cooldown`）。
+
+安全限制：拉取默认仅允许 `https://`（调试可在模板设 `request.allow_http: true`，但仍受 IP 限制）；默认拦截回环、内网、链路本地与 `100.64.0.0/10` 地址（含云厂商元数据 IP）并防 DNS Rebinding，不读取系统代理环境变量，重定向最多 3 跳且逐跳校验，响应体上限 1MB，拉取间隔最短 5 分钟。
 
 ## 发送通知
 

@@ -56,7 +56,7 @@ class MessageAdapter(private val onClick: (LocalMessage) -> Unit) :
         holder.tag.text = m.tag
         holder.tag.visibility = if (m.tag.isNotEmpty()) View.VISIBLE else View.GONE
 
-        holder.title.text = m.title.ifEmpty { "推送通知" } // 纯文本赋值，不解析 HTML
+        holder.title.text = m.title.ifEmpty { "推送通知" }
         holder.body.text = m.body
         holder.body.visibility = if (m.body.isEmpty()) View.GONE else View.VISIBLE
         holder.time.text = sdf.format(Date(m.createdAt))

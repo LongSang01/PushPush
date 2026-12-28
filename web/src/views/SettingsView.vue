@@ -103,7 +103,7 @@
 
     <!-- 审计日志 -->
     <div class="card">
-      <h3>安全审计日志 <button class="btn sm" @click="loadAudit">刷新</button></h3>
+      <h3><span>安全审计日志（{{ auditTotal }} 条）</span> <button class="btn sm" @click="loadAudit">刷新</button></h3>
       <div class="table-wrap">
         <table>
           <thead><tr><th>时间</th><th>事件</th><th>来源 IP</th><th>摘要（不含密钥）</th></tr></thead>
@@ -118,6 +118,7 @@
           </tbody>
         </table>
       </div>
+      <Pager :total="auditTotal" :page="auditPage" :page-size="20" @change="onAuditPageChange" />
     </div>
   </div>
 </template>
@@ -126,6 +127,7 @@
 import { ref, onMounted } from 'vue'
 import { api, state, toast, fmtTime, passwordByteLengthError } from '../api.js'
 import QrCanvas from '../QrCanvas.vue'
+import Pager from '../Pager.vue'
 
 const cfg = ref(null)
 const cert = ref(null)
@@ -184,12 +186,18 @@ async function loadSessionInfo() {
     totpEnabled.value = s.totp_enabled
   } catch (_) {}
 }
+const auditPage = ref(1)
+const auditTotal = ref(0)
 async function loadAudit() {
+  const reqPage = auditPage.value
   try {
-    const res = await api('/admin/api/audit?limit=100')
+    const res = await api(`/admin/api/audit?page=${reqPage}&page_size=20`)
+    if (reqPage !== auditPage.value) return
+    auditTotal.value = res.total || 0
     audit.value = res.items || []
   } catch (e) { toast(e.message, 'error') }
 }
+function onAuditPageChange(p) { auditPage.value = p; loadAudit() }
 async function changePassword() {
   const pwErr = passwordByteLengthError(pw.value.new_password)
   if (pwErr) { toast(pwErr, 'error'); return }
