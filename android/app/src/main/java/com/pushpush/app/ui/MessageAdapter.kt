@@ -4,6 +4,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.pushpush.app.R
 import com.pushpush.app.data.LocalMessage
@@ -17,6 +18,10 @@ class MessageAdapter(private val onClick: (LocalMessage) -> Unit) :
     private val items = ArrayList<LocalMessage>()
     private val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
+    init {
+        setHasStableIds(true)
+    }
+
     class VH(v: View) : RecyclerView.ViewHolder(v) {
         val badge: TextView = v.findViewById(R.id.msgBadge)
         val tag: TextView = v.findViewById(R.id.msgTag)
@@ -26,11 +31,24 @@ class MessageAdapter(private val onClick: (LocalMessage) -> Unit) :
         val meta: TextView = v.findViewById(R.id.msgMeta)
     }
 
+    override fun getItemId(position: Int): Long = items[position].seq
+
     fun submit(list: List<LocalMessage>) {
         val sorted = list.sortedWith(compareByDescending<LocalMessage> { it.createdAt }.thenByDescending { it.seq })
+        if (sorted == items) return
+        val old = items.toList()
+        val callback = object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = sorted.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos].seq == sorted[newPos].seq
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean =
+                old[oldPos] == sorted[newPos]
+        }
+        val diff = DiffUtil.calculateDiff(callback)
         items.clear()
         items.addAll(sorted)
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {

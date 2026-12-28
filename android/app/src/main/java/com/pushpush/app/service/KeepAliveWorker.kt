@@ -169,7 +169,7 @@ class KeepAliveWorker(appContext: Context, params: WorkerParameters) : Coroutine
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
                 .build()
             WorkManager.getInstance(ctx.applicationContext).enqueueUniquePeriodicWork(
-                PERIODIC_WORK, ExistingPeriodicWorkPolicy.UPDATE, req
+                PERIODIC_WORK, ExistingPeriodicWorkPolicy.KEEP, req
             )
         }
 
@@ -178,7 +178,7 @@ class KeepAliveWorker(appContext: Context, params: WorkerParameters) : Coroutine
                 .setConstraints(constraints())
                 .build()
             WorkManager.getInstance(ctx.applicationContext).enqueueUniqueWork(
-                ONE_SHOT_WORK, ExistingWorkPolicy.REPLACE, req
+                ONE_SHOT_WORK, ExistingWorkPolicy.KEEP, req
             )
         }
 

@@ -72,11 +72,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var emptyText: TextView
     private lateinit var adapter: MessageAdapter
 
-    private val uiTick = object : Runnable {
+    private val statusTick = object : Runnable {
         override fun run() {
             refreshStatusUi()
+            uiHandler.postDelayed(this, 10_000L)
+        }
+    }
+
+    private val messageUpdateReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
             refreshListAsync()
-            uiHandler.postDelayed(this, 2500L)
+            refreshStatusUi()
         }
     }
 
@@ -142,6 +148,12 @@ class MainActivity : AppCompatActivity() {
         }
         batteryBtn.setOnClickListener { openBatterySettings() }
         unbindBtn.setOnClickListener { confirmUnbind() }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            messageUpdateReceiver,
+            android.content.IntentFilter(SubscriberService.ACTION_MESSAGES_UPDATED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         notifPermBtn.setOnClickListener { requestNotificationPermission() }
         findViewById<Button>(R.id.settingsBtn).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -168,16 +180,18 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshStatusUi()
         refreshListAsync()
-        uiHandler.postDelayed(uiTick, 1500L)
+        uiHandler.postDelayed(statusTick, 10_000L)
     }
 
     override fun onPause() {
         super.onPause()
-        uiHandler.removeCallbacks(uiTick)
+        uiHandler.removeCallbacks(statusTick)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        try { unregisterReceiver(messageUpdateReceiver) } catch (_: Exception) {}
+        uiHandler.removeCallbacks(statusTick)
         executor.shutdown()
     }
 

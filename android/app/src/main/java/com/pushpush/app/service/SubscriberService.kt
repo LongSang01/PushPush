@@ -44,6 +44,7 @@ class SubscriberService : Service() {
         const val CHANNEL_SERVICE = "service_channel"
         private const val NOTIF_SERVICE_ID = 2586
         const val ACTION_OPEN_MSG = "com.pushpush.app.action.OPEN_MSG"
+        const val ACTION_MESSAGES_UPDATED = "com.pushpush.app.action.MESSAGES_UPDATED"
         const val EXTRA_INTENT_NONCE = "com.pushpush.app.extra.INTENT_NONCE"
         private const val EXTRA_RESET_AUTH = "com.pushpush.app.extra.RESET_AUTH"
 
@@ -179,6 +180,15 @@ class SubscriberService : Service() {
     }
 
     fun isAuthInvalid(): Boolean = authInvalid
+
+    /** 有新消息入库时通知前台界面按需刷新，避免界面定时全量轮询数据库。 */
+    private fun notifyMessagesUpdated() {
+        try {
+            applicationContext.sendBroadcast(Intent(ACTION_MESSAGES_UPDATED).setPackage(packageName))
+        } catch (e: Exception) {
+            android.util.Log.w("PushPush", "notify UI update failed: ${e.message}")
+        }
+    }
 
     /** 设置变更时立即热生效：关闭通知保活时直接退出前台并移除常驻通知，现有 WSS 连接不中断。 */
     fun applyKeepAliveSettings() {
@@ -505,6 +515,7 @@ class SubscriberService : Service() {
                 try {
                     val isNew = db.insertMessageIfAbsent(m)
                     store.setLastSeq(m.seq)
+                    if (isNew) notifyMessagesUpdated()
                     mainHandler.post {
                         try {
                             if (isNew) {
@@ -622,6 +633,7 @@ class SubscriberService : Service() {
                     // 2. 分页拉取本地游标之后的消息
                     var pages = 0
                     var authFailed = false
+                    var insertedNew = 0
                     while (pages < 15 && !authInvalid) {
                         val cur = store.getLastSeq()
                         val res = try {
@@ -643,6 +655,7 @@ class SubscriberService : Service() {
                             val isNew = db.insertMessageIfAbsent(rm)
                             store.setLastSeq(rm.seq)
                             if (isNew) {
+                                insertedNew++
                                 // 超过 10 分钟的离线旧消息只静默入库，不连续响铃轰炸
                                 val shown = try {
                                     if (System.currentTimeMillis() - rm.createdAt < 10 * 60_000L) {
@@ -659,6 +672,7 @@ class SubscriberService : Service() {
                         val nowLast = store.getLastSeq()
                         if (nowLast >= res.latestSeq || res.messages.size < 200) break
                     }
+                    if (insertedNew > 0) notifyMessagesUpdated()
 
                     // 每批最多 500 条循环 HTTP ACK；失败批次及未发送批次回存 outbox 后终止本轮
                     if (!authFailed && !authInvalid && merged.isNotEmpty()) {
