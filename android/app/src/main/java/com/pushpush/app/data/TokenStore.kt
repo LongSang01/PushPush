@@ -98,7 +98,7 @@ class TokenStore(context: Context) {
     fun getDeviceId(): Long = prefs.getLong(PREF_DEVICE_ID, 0L)
     fun getDeviceName(): String = prefs.getString(PREF_DEVICE_NAME, "") ?: ""
 
-    fun isBound(): Boolean = !getServerUrl().isNullOrEmpty() && !getToken().isNullOrEmpty()
+    fun isBound(): Boolean = !getServerUrl().isNullOrEmpty() && prefs.getString(PREF_TOKEN_ENC, null) != null
 
     fun getLastSeq(): Long = plain.getLong(PREF_LAST_SEQ, 0L)
     fun setLastSeq(seq: Long) {

@@ -85,8 +85,10 @@ class SubscriberService : Service() {
     private val api = ApiClient()
 
     private var ws: WebSocket? = null
+    private var connecting = false
     private var connectGen = 0
     private var backoffAttempt = 0
+    private var lastNotifText: String? = null
     private var pingClient: OkHttpClient? = null
     private var clientPingSec = -1
     @Volatile private var authInvalid = false
@@ -101,17 +103,17 @@ class SubscriberService : Service() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            mainHandler.post { scheduleNetworkRecheck(300L) }
+            mainHandler.post { scheduleNetworkRecheck(2_000L) }
         }
 
         override fun onLost(network: Network) {
-            mainHandler.post { scheduleNetworkRecheck(800L) }
+            mainHandler.post { scheduleNetworkRecheck(1_000L) }
         }
     }
 
     private fun scheduleNetworkRecheck(delayMs: Long) {
+        // 合并短时间内的网络回调（移动中基站/Wi-Fi 切换会连发回调），不取消已排期的重连退避
         mainHandler.removeCallbacks(networkRecheckRunnable)
-        mainHandler.removeCallbacks(reconnectRunnable)
         mainHandler.postDelayed(networkRecheckRunnable, delayMs)
     }
 
@@ -120,14 +122,14 @@ class SubscriberService : Service() {
         if (authInvalid || !store.isBound()) return
         if (!isNetworkAvailable()) {
             closeSocketQuietly()
+            mainHandler.removeCallbacks(reconnectRunnable)
             isOnline = false
             statusText = "无网络，等待网络恢复"
             updateServiceNotification(statusText)
             return
         }
-        // 网络当前可用：若尚未连上就立即重连
-        if (ws == null || !isOnline) {
-            backoffAttempt = 0
+        // 仅在既无连接也无进行中的握手时重连；不清零退避，避免抖动网络下形成无退避重连风暴
+        if (ws == null && !connecting) {
             connectSocket()
         }
     }
@@ -213,14 +215,12 @@ class SubscriberService : Service() {
         }
     }
 
-    /** 供 KeepAliveWorker 调用：在主线程上检查连接状态，若未连接则立即重置退避并尝试重连。 */
+    /** 供 KeepAliveWorker 调用：在主线程上检查连接状态，仅在无连接且无进行中握手时尝试重连。 */
     fun healthCheckFromWorker() {
         if (authInvalid) return
         mainHandler.post {
             if (authInvalid || !store.isBound() || !isNetworkAvailable()) return@post
-            if (ws == null || !isOnline) {
-                backoffAttempt = 0
-                mainHandler.removeCallbacks(reconnectRunnable)
+            if (ws == null && !connecting) {
                 connectSocket()
             }
         }
@@ -321,12 +321,15 @@ class SubscriberService : Service() {
 
     private fun closeSocketQuietly() {
         connectGen++
+        connecting = false
         val old = ws
         ws = null
-        try { old?.close(1000, "close") } catch (_: Exception) {}
+        // 直接 cancel 立即释放底层连接与 OkHttp 关闭定时任务；延迟回调均由 connectGen 丢弃
+        try { old?.cancel() } catch (_: Exception) {}
     }
 
     private fun connectSocket() {
+        mainHandler.removeCallbacks(reconnectRunnable)
         if (authInvalid) return
         if (!store.isBound()) {
             statusText = "未绑定设备"
@@ -341,6 +344,7 @@ class SubscriberService : Service() {
         }
 
         closeSocketQuietly()
+        connecting = true
         val gen = connectGen
         val pingSec = store.getPingIntervalSec()
         if (pingClient == null || clientPingSec != pingSec) {
@@ -355,65 +359,75 @@ class SubscriberService : Service() {
             server.startsWith("http://") -> server.replaceFirst("http://", "ws://")
             else -> server
         }
-        val req = Request.Builder()
-            .url("$wsUrl/v1/ws")
-            .header("Authorization", "Bearer ${store.getToken()}")
-            .build()
 
         statusText = "连接中…"
         isOnline = false
         updateServiceNotification(statusText)
 
-        ws = client.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                mainHandler.post {
-                    if (gen != connectGen) return@post
-                    isOnline = true
-                    backoffAttempt = 0
-                    statusText = "已连接"
-                    updateServiceNotification(statusText)
-                }
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                mainHandler.post {
-                    if (gen != connectGen) return@post
-                    handleFrame(text)
-                }
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                mainHandler.post {
-                    if (gen != connectGen) return@post
-                    try { webSocket.close(code, null) } catch (_: Exception) {}
-                    handleSocketEnded(gen, "服务端关闭连接 ($code)")
-                }
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                mainHandler.post {
-                    if (gen != connectGen) return@post
-                    handleSocketEnded(gen, "连接已关闭 ($code)")
-                }
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                android.util.Log.w("PushPush", "ws failure: ${t.javaClass.simpleName}: ${t.message}, http=${response?.code}")
-                mainHandler.post {
-                    if (gen != connectGen) return@post
-                    val code = response?.code ?: 0
-                    if (code == 401 || code == 403) {
-                        markAuthInvalid()
-                        return@post
+        try {
+            val req = Request.Builder()
+                .url("$wsUrl/v1/ws")
+                .header("Authorization", "Bearer ${store.getToken()}")
+                .build()
+            connecting = true
+            ws = client.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    mainHandler.post {
+                        if (gen != connectGen) return@post
+                        connecting = false
+                        isOnline = true
+                        backoffAttempt = 0
+                        statusText = "已连接"
+                        updateServiceNotification(statusText)
                     }
-                    handleSocketEnded(gen, "连接异常，准备重连")
                 }
-            }
-        })
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    mainHandler.post {
+                        if (gen != connectGen) return@post
+                        handleFrame(text)
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    mainHandler.post {
+                        if (gen != connectGen) return@post
+                        try { webSocket.close(code, null) } catch (_: Exception) {}
+                        handleSocketEnded(gen, "服务端关闭连接 ($code)")
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    mainHandler.post {
+                        if (gen != connectGen) return@post
+                        handleSocketEnded(gen, "连接已关闭 ($code)")
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    android.util.Log.w("PushPush", "ws failure: ${t.javaClass.simpleName}: ${t.message}, http=${response?.code}")
+                    mainHandler.post {
+                        if (gen != connectGen) return@post
+                        val code = response?.code ?: 0
+                        if (code == 401 || code == 403) {
+                            markAuthInvalid()
+                            return@post
+                        }
+                        handleSocketEnded(gen, "连接异常，准备重连")
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            android.util.Log.w("PushPush", "ws connect failed: ${e.javaClass.simpleName}: ${e.message}")
+            handleSocketEnded(gen, "连接异常，准备重连")
+        }
     }
 
     private fun handleSocketEnded(gen: Int, reason: String) {
+        if (gen != connectGen) return
+        if (ws == null && !connecting && !isOnline) return // 同一轮连接的结束回调只处理一次
         ws = null
+        connecting = false
         isOnline = false
         statusText = reason
         updateServiceNotification(reason)
@@ -442,7 +456,7 @@ class SubscriberService : Service() {
         // Full Jitter 全随机抖动，避免多设备同时重连
         val delayMs = if (capMs <= 1000L) random.nextInt(500, 1000).toLong() else random.nextLong(capMs / 3, capMs)
         backoffAttempt++
-        statusText = "断线，${delayMs / 1000.0}s 后重连"
+        statusText = "断线，${(delayMs + 500) / 1000}s 后重连"
         updateServiceNotification(statusText)
         mainHandler.postDelayed(reconnectRunnable, delayMs)
     }
@@ -730,6 +744,8 @@ class SubscriberService : Service() {
 
     private fun updateServiceNotification(text: String) {
         if (!store.isFgKeepAlive()) return
+        if (text == lastNotifText) return
+        lastNotifText = text
         try {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIF_SERVICE_ID, buildServiceNotification(text))
