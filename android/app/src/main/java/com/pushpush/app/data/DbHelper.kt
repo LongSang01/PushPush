@@ -141,6 +141,16 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "push_local.db", nu
         }
     }
 
+    fun countMessages(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM messages", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun clearAllMessages() {
+        writableDatabase.execSQL("DELETE FROM messages")
+    }
+
     fun clearAll() {
         writableDatabase.execSQL("DELETE FROM messages")
         writableDatabase.execSQL("DELETE FROM ack_outbox")
