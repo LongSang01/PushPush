@@ -193,7 +193,34 @@ func (s *Server) handlePullDeleteGroup(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 源模板 ----------
 
-var pullParamRefRe = regexp.MustCompile(`params\.([A-Za-z_][A-Za-z0-9_]*)`)
+var (
+	pullParamRefRe = regexp.MustCompile(`params\.([A-Za-z_][A-Za-z0-9_]*)`)
+	pullYAMLLitRe  = regexp.MustCompile(`^(?:script|code):\s*[|>][+-]?\s*(?:#.*)?$`)
+)
+
+// stripYAMLLiteralBlocks 去掉 script: | / code: | 等块标量内的脚本正文，避免把脚本内部变量当参数提示。
+func stripYAMLLiteralBlocks(raw string) string {
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	inBlock := false
+	blockIndent := 0
+	for _, ln := range lines {
+		indent := len(ln) - len(strings.TrimLeft(ln, " "))
+		trimmed := strings.TrimSpace(ln)
+		if inBlock {
+			if trimmed == "" || indent > blockIndent {
+				continue
+			}
+			inBlock = false
+		}
+		if pullYAMLLitRe.MatchString(trimmed) {
+			inBlock = true
+			blockIndent = indent
+		}
+		out = append(out, ln)
+	}
+	return strings.Join(out, "\n")
+}
 
 type pullSourceView struct {
 	*store.PullSource
@@ -204,10 +231,18 @@ type pullSourceView struct {
 func makePullSourceView(src *store.PullSource) *pullSourceView {
 	hint := []string{}
 	seen := map[string]bool{}
-	for _, m := range pullParamRefRe.FindAllStringSubmatch(src.YAML, -1) {
-		if !seen[m[1]] {
-			seen[m[1]] = true
-			hint = append(hint, m[1])
+	for _, idx := range pullParamRefRe.FindAllStringSubmatchIndex(stripYAMLLiteralBlocks(src.YAML), -1) {
+		// 忽略 JS 代码里的 ctx.params.foo 等对象属性访问，只统计独立的 params.foo 参数声明
+		if idx[0] > 0 {
+			prev := src.YAML[idx[0]-1]
+			if prev == '.' || prev == '_' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') {
+				continue
+			}
+		}
+		name := src.YAML[idx[2]:idx[3]]
+		if !seen[name] {
+			seen[name] = true
+			hint = append(hint, name)
 		}
 	}
 	name := src.Name

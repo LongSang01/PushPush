@@ -183,12 +183,12 @@
 
           <div class="grid cols-2">
             <label class="field">
-              <span>鉴权 Token（可选，GitHub PAT / GitLab Token）</span>
-              <input v-model="taskForm.auth_token" type="password" autocomplete="new-password" :placeholder="taskModal.has_token ? '已保存 Token，留空保持不变' : '公开仓库可留空'" />
+              <span>Token / Password / Secret</span>
+              <input v-model="taskForm.auth_token" type="password" autocomplete="new-password" :placeholder="taskModal.has_token ? '已保存，留空保持不变' : '填入 Token、密码或 Secret（无需鉴权可留空）'" />
             </label>
             <label v-if="taskModal.has_token" class="field">
-              <span>Token 操作</span>
-              <label style="display:flex;align-items:center;gap:8px;height:38px;font-weight:400"><input type="checkbox" v-model="taskForm.clear_token" style="width:auto" /> 清除已保存的 Token</label>
+              <span>凭据操作</span>
+              <label style="display:flex;align-items:center;gap:8px;height:38px;font-weight:400"><input type="checkbox" v-model="taskForm.clear_token" style="width:auto" /> 清除已保存的 Token / Password</label>
             </label>
           </div>
 
@@ -314,7 +314,7 @@
           <h4 style="margin:0 0 10px;font-size:14px">草稿试运行（不推送、不修改任何任务版本基线）</h4>
           <div class="grid cols-3">
             <label class="field"><span>测试参数 JSON</span><input v-model="previewForm.paramsJSON" class="mono" placeholder='{"owner":"cli","repo":"cli"}' /></label>
-            <label class="field"><span>测试 auth_token（可选）</span><input v-model="previewForm.auth_token" type="password" autocomplete="off" placeholder="私有仓库或提高限额时填写" /></label>
+            <label class="field"><span>测试 Token / Password / Secret</span><input v-model="previewForm.auth_token" type="password" autocomplete="off" placeholder="留空沿用任务已保存值，或临时填入密码 / Token" /></label>
             <label class="field">
               <span>拉取限流分组</span>
               <select v-model.number="previewForm.rate_group_id">
@@ -479,7 +479,7 @@
               <thead><tr><th>写法</th><th>可用位置</th><th>说明</th></tr></thead>
               <tbody>
                 <tr><td class="mono" v-text="'{{ params.xxx }}'"></td><td>全部位置（url/headers/body/output）</td><td>引用任务参数 params.xxx。参数名须符合字母/数字/下划线规则；未提供且无 default 时渲染报错</td></tr>
-                <tr><td class="mono" v-text="'{{ auth_token }}'"></td><td>全部位置</td><td>引用该任务的鉴权 Token（GitHub PAT、GitLab PRIVATE-TOKEN 或自定义头）。任务接口永不回显 Token 原文</td></tr>
+                <tr><td class="mono" v-text="'{{ auth_token }}'"></td><td>全部位置</td><td>引用该任务的 Token / Password / Secret（任务弹窗对应密码框；脚本模板可读 ctx.auth_token）。任务接口永不回显原文</td></tr>
                 <tr><td class="mono" v-text="'{{ version }} 或 {{ notes }}'"></td><td><strong>仅 output 文案</strong></td><td>直接写 extract 里定义的字段名（不要写成 extract.version）。request 的 url/headers/body 里不能用（发请求时还没拿到响应，写了会报未定义变量）</td></tr>
                 <tr><td class="mono">| trim</td><td>全部位置</td><td>去除字符串首尾空白字符</td></tr>
                 <tr><td class="mono">| urlencode</td><td>全部位置</td><td>URL 编码（PathEscape：路径段安全转义，如 <code>a/b</code> → <code>a%2Fb</code>，中文转 %XX）</td></tr>

@@ -122,11 +122,52 @@ type RateLimitSpec struct {
 	DefaultCooldown  string          `yaml:"default_cooldown"`
 }
 
+// ScriptSpec 定义 type=script 模板：
+//   - 业务脚本：可直接写在 code（或 script: | 简写）里；也可写 url 运行时联网下载；两者都填时优先 code。
+//   - 通用 JS 库：通过 libs URL 列表在运行时联网导入，不内嵌到后端二进制。
+type ScriptSpec struct {
+	Code               string            `yaml:"code"`                 // 内联业务 JS 代码（直接配置在 YAML 模板中）
+	URL                string            `yaml:"url"`                  // 可选：业务脚本远程 URL（支持 {{ params.xxx }} 模板变量）
+	Libs               []string          `yaml:"libs"`                 // 前置 JS 库 URL 列表，按顺序在全局作用域执行（UMD 库挂载到全局）
+	Integrity          map[string]string `yaml:"integrity"`            // 可选：JS URL -> 期望的 SHA-256 hex，下载或缓存命中后校验一致才执行（防供应链篡改）
+	CacheSeconds       int               `yaml:"cache_seconds"`        // 联网下载的 JS 内存缓存秒数（0 默认 3600，最大 86400）
+	AllowHTTP          bool              `yaml:"allow_http"`           // 是否允许通过明文 HTTP 下载 JS（默认仅 HTTPS，仍受 SSRF 私网拦截约束）
+	TimeoutSeconds     int               `yaml:"timeout_seconds"`      // 下载单个 JS 文件的超时秒数（默认 15，1~60）
+	ExecTimeoutSeconds int               `yaml:"exec_timeout_seconds"` // 单次脚本执行总预算秒数（默认 20，范围 5~45，超时中断 JS 并取消 HTTP 连接）
+}
+
+func (s *ScriptSpec) UnmarshalYAML(value *yaml.Node) error {
+	// 支持 script: | 直接写一段 JS 代码的简写形式
+	if value.Kind == yaml.ScalarNode {
+		s.Code = value.Value
+		return nil
+	}
+	allowed := map[string]bool{
+		"code": true, "url": true, "libs": true, "integrity": true, "cache_seconds": true, "allow_http": true,
+		"timeout_seconds": true, "exec_timeout_seconds": true,
+	}
+	if value.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			if !allowed[value.Content[i].Value] {
+				return fmt.Errorf("script 下不支持的字段: %s", value.Content[i].Value)
+			}
+		}
+	}
+	type plain ScriptSpec
+	var p plain
+	if err := value.Decode(&p); err != nil {
+		return err
+	}
+	*s = ScriptSpec(p)
+	return nil
+}
+
 type Template struct {
 	Version   int                    `yaml:"version"`
 	Name      string                 `yaml:"name"`
 	Type      string                 `yaml:"type"`
 	Request   RequestSpec            `yaml:"request"`
+	Script    ScriptSpec             `yaml:"script"`
 	Match     MatchSpec              `yaml:"match"`
 	Extract   map[string]ExtractSpec `yaml:"extract"`
 	Compare   CompareSpec            `yaml:"compare"`
@@ -136,11 +177,12 @@ type Template struct {
 }
 
 var (
-	identRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	hdrKeyRe  = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
-	paramRe   = regexp.MustCompile(`^params\.([A-Za-z_][A-Za-z0-9_]*)$`)
-	varExprRe = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
-	defaultRe = regexp.MustCompile(`^default\(\s*(?:'([^']*)'|"([^"]*)"|([^'"][^)]*?))\s*\)$`)
+	identRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	hdrKeyRe    = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+	paramRe     = regexp.MustCompile(`^params\.([A-Za-z_][A-Za-z0-9_]*)$`)
+	varExprRe   = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
+	defaultRe   = regexp.MustCompile(`^default\(\s*(?:'([^']*)'|"([^"]*)"|([^'"][^)]*?))\s*\)$`)
 )
 
 func ParseTemplate(raw string) (*Template, error) {
@@ -188,7 +230,22 @@ func (t *Template) normalizeDefaults() {
 		t.Match.Status = []int{200}
 	}
 	if len(t.Extract) == 0 {
-		t.Extract = map[string]ExtractSpec{"version": {JSON: "tag_name"}}
+		if t.Type == "script" {
+			t.Extract = map[string]ExtractSpec{"version": {JSON: "version"}}
+		} else {
+			t.Extract = map[string]ExtractSpec{"version": {JSON: "tag_name"}}
+		}
+	}
+	if t.Type == "script" {
+		if t.Script.TimeoutSeconds == 0 {
+			t.Script.TimeoutSeconds = 15
+		}
+		if t.Script.ExecTimeoutSeconds == 0 {
+			t.Script.ExecTimeoutSeconds = 20
+		}
+		if t.Script.CacheSeconds == 0 {
+			t.Script.CacheSeconds = 3600
+		}
 	}
 	if strings.TrimSpace(t.Output.Title) == "" {
 		name := t.Name
@@ -215,26 +272,63 @@ func (t *Template) validate() error {
 	if utf8.RuneCountInString(t.Name) > 64 {
 		return errors.New("模板 name 不能超过 64 字符")
 	}
-	if t.Type != "http" {
-		return fmt.Errorf("暂不支持的模板 type: %s（当前支持 http）", t.Type)
+	if t.Type != "http" && t.Type != "script" {
+		return fmt.Errorf("暂不支持的模板 type: %s（当前支持 http、script）", t.Type)
 	}
-	switch t.Request.Method {
-	case "GET", "POST", "PUT", "HEAD", "PATCH":
-	default:
-		return fmt.Errorf("不支持的 HTTP method: %s", t.Request.Method)
-	}
-	if strings.TrimSpace(t.Request.URL) == "" {
-		return errors.New("request.url 不能为空")
-	}
-	if t.Request.TimeoutSeconds < 1 || t.Request.TimeoutSeconds > 30 {
-		return errors.New("request.timeout_seconds 需在 1~30 秒之间")
-	}
-	if len(t.Request.Headers) > 32 {
-		return errors.New("request.headers 数量不能超过 32 个")
-	}
-	for k := range t.Request.Headers {
-		if strings.TrimSpace(k) != k || !hdrKeyRe.MatchString(k) {
-			return fmt.Errorf("请求头名称 %q 不合法", k)
+	if t.Type == "http" {
+		switch t.Request.Method {
+		case "GET", "POST", "PUT", "HEAD", "PATCH":
+		default:
+			return fmt.Errorf("不支持的 HTTP method: %s", t.Request.Method)
+		}
+		if strings.TrimSpace(t.Request.URL) == "" {
+			return errors.New("request.url 不能为空")
+		}
+		if t.Request.TimeoutSeconds < 1 || t.Request.TimeoutSeconds > 30 {
+			return errors.New("request.timeout_seconds 需在 1~30 秒之间")
+		}
+		if len(t.Request.Headers) > 32 {
+			return errors.New("request.headers 数量不能超过 32 个")
+		}
+		for k := range t.Request.Headers {
+			if strings.TrimSpace(k) != k || !hdrKeyRe.MatchString(k) {
+				return fmt.Errorf("请求头名称 %q 不合法", k)
+			}
+		}
+	} else {
+		if strings.TrimSpace(t.Script.Code) == "" && strings.TrimSpace(t.Script.URL) == "" {
+			return errors.New("type 为 script 时需填写 script.code（内联 JS 代码）或 script.url（远程脚本 URL）之一")
+		}
+		if len(t.Script.Code) > 96*1024 {
+			return errors.New("script.code 内联 JS 代码过大（上限 96KB）")
+		}
+		if len(t.Script.Libs) > 16 {
+			return errors.New("script.libs 数量不能超过 16 个")
+		}
+		for i, u := range t.Script.Libs {
+			if strings.TrimSpace(u) == "" {
+				return fmt.Errorf("script.libs[%d] 不能为空 URL", i)
+			}
+		}
+		if t.Script.TimeoutSeconds < 1 || t.Script.TimeoutSeconds > 60 {
+			return errors.New("script.timeout_seconds 需在 1~60 秒之间")
+		}
+		if t.Script.ExecTimeoutSeconds < 5 || t.Script.ExecTimeoutSeconds > 45 {
+			return errors.New("script.exec_timeout_seconds 需在 5~45 秒之间")
+		}
+		if t.Script.CacheSeconds < 0 || t.Script.CacheSeconds > 86400 {
+			return errors.New("script.cache_seconds 需在 0~86400 之间")
+		}
+		if len(t.Script.Integrity) > 32 {
+			return errors.New("script.integrity 条目不能超过 32 个")
+		}
+		for u, sum := range t.Script.Integrity {
+			if strings.TrimSpace(u) == "" || strings.ContainsAny(u, "\r\n") {
+				return errors.New("script.integrity 的 URL 键不合法")
+			}
+			if !sha256HexRe.MatchString(strings.TrimSpace(sum)) {
+				return fmt.Errorf("script.integrity[%s] 必须是 64 位十六进制 SHA-256 值", u)
+			}
 		}
 	}
 	if len(t.Extract) > 32 {
@@ -300,7 +394,8 @@ func (t *Template) validate() error {
 	}
 
 	// 静态检查模板中的变量引用与过滤器，保存前就能发现变量名写错
-	sources := []string{t.Request.URL, string(t.Request.Body), t.Output.Title, t.Output.Body, t.Output.ClickURL, t.Output.Tag}
+	sources := []string{t.Request.URL, string(t.Request.Body), t.Output.Title, t.Output.Body, t.Output.ClickURL, t.Output.Tag, t.Script.URL}
+	sources = append(sources, t.Script.Libs...)
 	for _, h := range t.Request.Headers {
 		sources = append(sources, h)
 	}

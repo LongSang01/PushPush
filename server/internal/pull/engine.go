@@ -26,6 +26,7 @@ const globalConcurrencyCap = 8 // 引擎全局并发安全阀，分组配额由�
 type Engine struct {
 	st        *store.Store
 	client    *ssrfClient
+	jsCache   *jsCodeCache
 	pub       PublishFunc
 	globalSem chan struct{}
 
@@ -55,6 +56,7 @@ func NewEngine(st *store.Store, blockedNets []*net.IPNet, pub PublishFunc) *Engi
 	return &Engine{
 		st:        st,
 		client:    newSSRFClient(blockedNets),
+		jsCache:   newJSCodeCache(),
 		pub:       pub,
 		globalSem: make(chan struct{}, globalConcurrencyCap),
 		limiters:  make(map[int64]*groupLimiter),
@@ -508,11 +510,16 @@ func (e *Engine) execute(ctx context.Context, in execInput) *RunPreview {
 		return finish(errPreview("请求已取消"))
 	}
 
-	etag, lastMod := task.LastETag, task.LastModified
-	if in.skipETag || in.pushMode == "force" {
-		etag, lastMod = "", ""
+	var res *fetchResult
+	if t.Type == "script" {
+		res, err = e.runScript(ctx, t, params, token)
+	} else {
+		etag, lastMod := task.LastETag, task.LastModified
+		if in.skipETag || in.pushMode == "force" {
+			etag, lastMod = "", ""
+		}
+		res, err = e.client.fetch(ctx, t, params, token, etag, lastMod)
 	}
-	res, err := e.client.fetch(ctx, t, params, token, etag, lastMod)
 	if err != nil {
 		msg := sanitizeErr(err, token).Error()
 		preview.Result = "error"
