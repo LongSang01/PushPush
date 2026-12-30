@@ -123,9 +123,60 @@ trusted_proxies: # 可选：可信反向代理 IP/CIDR，默认可信本机回�
 
 - **订阅任务**：选择源模板并填写参数（如 `owner`、`repo` 或 `project`）、标准 5 段 cron（最小间隔 5 分钟）与时区、鉴权 Token（加密权限隔离存储、接口不回显）、拉取限流分组和目标设备分组。默认首次正式运行只记录版本基线、不推送，之后检测到新版本才推送；支持 ETag / Last-Modified 条件请求（304 不解析、不推送，GitHub 304 不占 API 配额）和 `change` / `semver` 两种版本比较模式。支持立即运行、试运行（不推送）、测试推送与最近 50 条运行历史。
 - **拉取分组（限流）**：多个订阅可归入同一限流分组（如 GitHub 组、GitLab 组），组内共享每分钟令牌桶、每小时滑动窗口、并发上限与限流冷却。冷却截止时间持久化到 SQLite，重启不丢。
-- **源模板（YAML）**：内置 GitHub Releases 与 GitLab Releases 只读模板（可「另存为副本」修改）。模板最简只需 `name` 和 `request.url`（`version` 默认 1、`type` 默认 `http`、`match.status` 默认 `[200]`、`extract` 默认取 `tag_name`、`output.title` 默认自动生成，均可省略）；`request.body` 既支持字符串，也支持直接写 YAML 字典并自动序列化为 JSON POST 请求体。模板最简只需 `name` 和 `request.url`（`version` 默认 1、`type` 默认 `http`、`match.status` 默认 `[200]`、`extract` 默认取 `tag_name`、`output.title` 默认自动生成，均可省略）；`request.body` 既支持字符串，也支持直接写 YAML 字典并自动序列化为 JSON POST 请求体。自定义模板描述 HTTP 请求、成功匹配、字段提取（JSON 路径 / 正则 / 响应头）、消息文案渲染（支持 `trim`、`urlencode`、`default('...')` 过滤器）、`rate_group` 默认预算与 `rate_limit` 限流检测规则（按 HTTP 状态码、响应头通配、JSON 字段特征触发，冷却时长依次取 `Retry-After` 响应头、`X-RateLimit-Reset` 等时间戳响应头或 `default_cooldown`）。
+- **源模板（YAML）**：内置 GitHub Releases 与 GitLab Releases 只读模板（可「另存为副本」修改），支持 `http` 与 `script`（内联 JS 或联网导入 JS 库）两类。最简只需 `name` 和 `request.url`，其余（`match`、`extract`、`output`、参数化 `request`、模板变量过滤器、`rate_group`/`rate_limit` 限流规则等）按需配置。
 
 安全限制：拉取默认仅允许 `https://`（调试可在模板设 `request.allow_http: true`，但仍受 IP 限制）；默认拦截回环、内网、链路本地与 `100.64.0.0/10` 地址（含云厂商元数据 IP）并防 DNS Rebinding，不读取系统代理环境变量，重定向最多 3 跳且逐跳校验，响应体上限 1MB，拉取间隔最短 5 分钟。
+
+### 独立本地拉取器 `push-puller`
+
+`push-puller`（`server/cmd/push-puller`）是可单独静态编译的本地拉取二进制，复用服务端同一个 `pull.Engine`（模板执行、cron、限流、版本去重与参数校验均一比一对齐），不监听端口、零业务硬编码。它在本地拉取后通过 API Key 调远端 `POST /v1/send` 推送，**目标设备分组由该 Key 绑定的分组决定**。基线保存在 `data_dir/push.db`：推送返回 2xx 才推进 `last_version`，重试使用稳定幂等键，首次默认只建基线。
+
+```bash
+# 构建（交叉编译 ARM64 加 GOOS=linux GOARCH=arm64）
+cd server && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o push-puller ./cmd/push-puller
+
+# 凭据加密：支持密码/Token 与 API Key 存放 enc:v1: 密文（AES-256-GCM，默认密钥 PushPush@2026，可用 secret_key 覆盖）
+printf '%s' '密码或Key' | ./push-puller -encrypt > password && chmod 600 password
+
+# 常用命令（配置或模板改动后需重启服务生效）
+./push-puller -config puller.yml -check             # 校验配置与模板，不联网
+./push-puller -config puller.yml -test 任务名 [-push] # 预览（默认不推送）；加 -push 强发测试消息不改基线
+./push-puller -config puller.yml -run 任务名         # 手动正式运行一次
+./push-puller -config puller.yml -once               # 跑完所有启用任务后退出
+```
+
+配置项说明见 `deploy/puller/config.yml.example`（`template_file` 加载外置 YAML，也可用 `template: |` 内联；`api_key` / `auth_token` 支持 `_file`/`_env` 与 `enc:v1:` 密文）。
+
+#### systemd 部署（默认目录 `/opt/pushpuller`）
+
+与服务端 `/opt/pushpush` 的布局一致：二进制、配置、模板、密钥和数据全部放在 `/opt/pushpuller` 一个目录内，不额外创建系统用户。除 systemd 必需的 unit 文件外没有任何外部文件：
+
+```bash
+sudo mkdir -p /opt/pushpuller/data
+sudo cp server/push-puller /opt/pushpuller/push-puller
+sudo cp deploy/puller/config.yml.example /opt/pushpuller/config.yml
+sudo cp deploy/puller/github-release.yml.example /opt/pushpuller/github-release.yml
+printf '%s\n' 'sk_live_xxxx' | sudo tee /opt/pushpuller/api_key >/dev/null
+sudo chmod 0755 /opt/pushpuller/push-puller
+sudo chmod 0600 /opt/pushpuller/config.yml /opt/pushpuller/api_key
+
+sudo cp deploy/systemd/push-puller.service /etc/systemd/system/push-puller.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now push-puller
+```
+
+修改配置或模板后执行 `sudo systemctl restart push-puller` 生效。若自定义了 `data_dir`，需同步调整 unit 中的 `ReadWritePaths`。
+
+#### 卸载清理
+
+```bash
+sudo systemctl disable --now push-puller
+sudo rm -f /etc/systemd/system/push-puller.service
+sudo rm -rf /opt/pushpuller
+sudo systemctl daemon-reload
+```
+
+卸载后无系统用户、`/var/lib`、`/etc` 子目录或 `/usr/local/bin` 残留（若要清理远端推送权限，再到远端后台「API Key」删除对应 Key 即可）。
 
 ## 发送通知
 

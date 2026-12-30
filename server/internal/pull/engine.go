@@ -30,6 +30,12 @@ type Engine struct {
 	pub       PublishFunc
 	globalSem chan struct{}
 
+	// IdemKeyFunc 可选：自定义非强制推送的幂等键（例如独立拉取器跨重试复用同一状态迁移键）。
+	// 为 nil 时沿用默认按调度时刻生成的幂等键；不影响 pushMode="force" 的测试推送。
+	IdemKeyFunc func(task *store.PullTask, newVersion string, defaultKey string) string
+	// TokenDecoder 可选：在模板渲染/请求前还原本地存储的加密鉴权凭据（默认原样使用）。
+	TokenDecoder func(token string) (string, error)
+
 	mu       sync.Mutex
 	limiters map[int64]*groupLimiter
 	running  map[int64]bool
@@ -407,13 +413,19 @@ func (e *Engine) execute(ctx context.Context, in execInput) *RunPreview {
 	if in.tokenOverride || in.authToken != "" {
 		token = in.authToken
 	}
-
 	finish := func(res *RunPreview) *RunPreview {
 		res.DurationMS = time.Since(started).Milliseconds()
 		if res.Message != "" {
 			res.Message = sanitizeErr(errors.New(res.Message), token, in.authToken).Error()
 		}
 		return res
+	}
+	if token != "" && e.TokenDecoder != nil {
+		decoded, err := e.TokenDecoder(token)
+		if err != nil {
+			return finish(errPreview("凭据解密失败: " + err.Error()))
+		}
+		token = decoded
 	}
 
 	t, err := ParseTemplate(in.yamlText)
@@ -679,6 +691,11 @@ func (e *Engine) execute(ctx context.Context, in execInput) *RunPreview {
 			idemKey = fmt.Sprintf("pull:%d:m%d:%s", task.ID, started.UnixMilli()/1000, shortHash(newVersion))
 		} else {
 			idemKey = fmt.Sprintf("pull:%d:%d:%s", task.ID, task.NextRunAt, shortHash(newVersion))
+		}
+		if in.pushMode != "force" && e.IdemKeyFunc != nil {
+			if custom := strings.TrimSpace(e.IdemKeyFunc(task, newVersion, idemKey)); custom != "" {
+				idemKey = custom
+			}
 		}
 		groupIDs := parseGroupIDsJSON(task.GroupIDsJSON)
 		if len(groupIDs) == 0 {

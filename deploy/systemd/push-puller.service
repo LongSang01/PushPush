@@ -1,0 +1,38 @@
+[Unit]
+Description=PushPush Standalone Puller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/pushpuller
+ExecStart=/opt/pushpuller/push-puller -config /opt/pushpuller/config.yml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+# 内存护栏
+Environment=GOMEMLIMIT=128MiB
+Environment=GOGC=50
+Environment=GODEBUG=madvdontneed=1
+MemoryHigh=256M
+MemoryMax=384M
+
+# 安全加固：程序与配置只读，仅放开数据目录写入
+# 注意：/opt/pushpuller/data 需预先存在（mkdir -p）；若改 data_dir 需同步改 ReadWritePaths
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/pushpuller/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

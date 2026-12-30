@@ -1,0 +1,34 @@
+# push-puller 配置示例（部署目录默认 /opt/pushpuller，建议 config.yml 权限 0600）
+# 可选：自定义 AES 加密密钥（默认硬编码 PushPush@2026）；支持用 enc:v1: 密文存放 api_key / auth_token
+# secret_key: "PushPush@2026"
+remote:
+  # 远端站点根地址（支持子路径，如 https://push.example.com/pushpush），必须 HTTPS
+  url: "https://push.example.com/pushpush"
+  # 三种凭据方式三选一：api_key / api_key_file / api_key_env
+  # 在远端后台「API Key」创建 sk_live_... Key，并绑定目标设备分组
+  api_key_file: "/opt/pushpuller/api_key"
+  timeout_seconds: 20
+  # ca_file: "/opt/pushpuller/internal-ca.pem" # 可选：自签 CA 根证书
+  # allow_http: false                         # 仅本机调试时允许 http:// remote.url
+
+# 本地运行状态目录（push.db 保存版本基线与运行历史），放在部署目录内便于统一清理
+data_dir: "/opt/pushpuller/data"
+
+# 拉取目标 SSRF 防护（与主服务端默认策略一致）
+allow_private_targets: false
+# blocked_cidrs: []  # 不填默认拦截私网/回环等；显式 [] 表示不拦截
+
+tasks:
+  - name: "github-releases-demo"     # 任务名需唯一，是幂等键的组成部分
+    template_file: "/opt/pushpuller/github-release.yml" # 外置模板（也可用 template: | 内联）
+    cron: "*/30 * * * *"            # 标准 5 段 cron，最小间隔 5 分钟，缺省 0 9 * * *
+    timezone: "Asia/Shanghai"
+    enabled: true                   # 缺省 true
+    notify_on_first_run: false      # 首次正式运行默认只记录版本基线、不推送
+    params:                         # 明文参数，映射为模板 params.xxx
+      owner: "octocat"
+      repo: "Hello-World"
+    # 模板密码/Token 三选一（均可留空；支持 enc:v1: 密文）：
+    # auth_token: ""
+    # auth_token_file: "/opt/pushpuller/task_password"
+    # auth_token_env: "PULLER_TASK_TOKEN"
